@@ -7,9 +7,10 @@ Cradlepoints), which the drives found almost entirely on 5 GHz channels 149-165.
 receive-only, like the app itself. None of it has been reviewed or merged upstream.
 
 Each build lives on its own branch, on top of the upstream release it was made from, so the code that made each
-APK is exactly what's on its branch. `main` is left as upstream's.
+APK is exactly what's on its branch. `main` is upstream's plus this changelog. The APKs, with checksums and install
+notes, are on the `field/apk` branch.
 
-| Build | Branch | Based on | APK (see Releases) | What it is |
+| Build | Branch | Based on | APK (on the `field/apk` branch) | What it is |
 |---|---|---|---|---|
 | **v2.51.0-lockon** (13 Dec 2026) | `field/lockon` | 2.51.0 | `RFSentinel-v2.51.0-lockon.apk` | Police-first channel hopping and lock-on (closer / farther) for the USB WiFi adapter. **Current.** |
 | **v2.48.1-antenna-array v2.1** (26 Nov 2026; design notes to 13 Dec) | `field/antenna-array` | 2.48.1 | `RFSentinel-v2.48.1-antenna-array-v2.1-debug.apk` | Direction finding without turning (an ESP32 antenna array), car antenna designs, measurements. |
