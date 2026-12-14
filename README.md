@@ -1,3 +1,5 @@
+> **Unofficial field builds.** This is a fork of [CIS-C0/RFSentinel](https://github.com/CIS-C0/RFSentinel) with experimental builds for a car setup with a USB WiFi adapter: police-first channel hopping and lock-on (branch `field/lockon`), an ESP32 antenna array and car antenna designs (`field/antenna-array`), and a directional-antenna sweep (`field/directional-antenna`). What changed and why: [FIELD-CHANGELOG.md](FIELD-CHANGELOG.md). APKs are under Releases. Not affiliated with or reviewed by upstream.
+
 <h1 align="center">RF Sentinel</h1>
 <h3 align="center">BLE &amp; WiFi police scanner for Android</h3>
 
