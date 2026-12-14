@@ -111,6 +111,27 @@ object Prefs {
         runCatching { LocateFeedback.valueOf(sp(context).getString("locate_feedback", null)!!) }.getOrDefault(LocateFeedback.BEEPS)
     fun setLocateFeedback(context: Context, v: LocateFeedback) = sp(context).edit { putString("locate_feedback", v.name) }
 
+    /**
+     * What Locate's direction sweep turns: you with the phone on your chest (your body shades the signal from
+     * behind), or a directional antenna with the phone fixed to it (the antenna hears best where it points).
+     */
+    enum class SweepAntenna(val label: String) { BODY("Phone on your chest"), PANEL("Panel antenna (about 65°)"), YAGI("Yagi antenna (about 30°)") }
+    fun sweepAntenna(context: Context): SweepAntenna =
+        runCatching { SweepAntenna.valueOf(sp(context).getString("sweep_antenna", null)!!) }.getOrDefault(SweepAntenna.BODY)
+    fun setSweepAntenna(context: Context, v: SweepAntenna) = sp(context).edit { putString("sweep_antenna", v.name) }
+
+    /**
+     * Whose readings Locate's direction sweep uses: the newest from any radio, or only the one wearing the
+     * directional antenna (a radio with a plain antenna hears the device from every side and blurs the direction).
+     */
+    enum class SweepRadio(val label: String, val inSentence: String) {
+        ANY("Any radio", "any radio"), PHONE("The phone's own", "the phone"), USB_WIFI("USB WiFi adapter", "the USB WiFi adapter"),
+        USB_BT("USB Bluetooth adapter", "the USB Bluetooth adapter"), ESP32("ESP32 board / OUI-SPY", "the ESP32 board")
+    }
+    fun sweepRadio(context: Context): SweepRadio =
+        runCatching { SweepRadio.valueOf(sp(context).getString("sweep_radio", null)!!) }.getOrDefault(SweepRadio.ANY)
+    fun setSweepRadio(context: Context, v: SweepRadio) = sp(context).edit { putString("sweep_radio", v.name) }
+
     fun vibrateEnabled(context: Context): Boolean = bool(context, "vibrate_enabled", true)
     fun setVibrateEnabled(context: Context, value: Boolean) = setBool(context, "vibrate_enabled", value)
 

@@ -6,8 +6,80 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.cos
+import kotlin.math.roundToInt
 
 class SweepTest {
+
+    @Test
+    fun antennaPatternsHaveTheirBeamAndBack() {
+        val yagi = Sweep.Pattern.YAGI
+        assertEquals(0.0, yagi.lossDb(1.0), 0.001)
+        assertEquals(3.0, yagi.lossDb(cos(Math.toRadians(15.0))), 0.01) // half its 30° beam
+        assertEquals(16.0, yagi.lossDb(-1.0), 0.001)
+        assertEquals(3.0, Sweep.Pattern.PANEL.lossDb(cos(Math.toRadians(32.5))), 0.01)
+        // The body keeps the plain rise and fall RadarTrack has always modelled: 8 dB behind, half of it sideways.
+        assertEquals(4.0, Sweep.Pattern.BODY.lossDb(0.0), 0.001)
+        assertTrue(Sweep.Pattern.BODY.isBody)
+        assertFalse(yagi.isBody)
+    }
+
+    @Test
+    fun yagiTurnFindsTheDeviceSharply() {
+        val s = Sweep(Sweep.Pattern.YAGI)
+        // A turn with the device at 250°, heard all the way round (close by), with ±2 dB of fading.
+        for ((i, h) in (0 until 360 step 3).withIndex()) {
+            val fade = i * 7 % 5 - 2
+            s.add(1_000L + i * 100L, h.toFloat(), (-60 - Sweep.Pattern.YAGI.lossDb(cos(Math.toRadians(h - 250.0))) + fade).roundToInt())
+        }
+        val e = s.estimate(13_000L)!!
+        assertEquals(250f, e.bearing, 8f)
+        assertTrue(e.toString(), Sweep.locks(e))
+        assertTrue(e.toString(), e.frontBackDb > 10f)
+    }
+
+    @Test
+    fun yagiLocksEvenWhenOnlyItsFrontHearsTheDevice() {
+        val s = Sweep(Sweep.Pattern.YAGI)
+        // A slow turn (1° every 100 ms) on a device far off at 110°: only within about 70° of it is it heard at all.
+        for (h in 0 until 360) {
+            val t = 1_000L + h * 100L
+            s.face(t, h.toFloat())
+            val rssi = -80 - Sweep.Pattern.YAGI.lossDb(cos(Math.toRadians(h - 110.0)))
+            if (rssi >= -90) s.add(t, h.toFloat(), rssi.roundToInt())
+        }
+        // The chest sweep would wait for 7 sectors heard; the beam needs only its front.
+        assertTrue(s.sectors(37_000L).count { it != null } == Sweep.SECTORS)
+        val e = s.estimate(37_000L)!!
+        assertEquals(110f, e.bearing, 10f)
+        assertTrue(e.toString(), Sweep.locks(e))
+    }
+
+    @Test
+    fun slowTurnEitherWayGivesTheSameDirection() {
+        // Each sector keeps only its newest readings, all at the end you turned to last: no pull either way.
+        for (clockwise in listOf(true, false)) {
+            val s = Sweep(Sweep.Pattern.YAGI)
+            for (step in 0 until 360) {
+                val h = if (clockwise) step else 359 - step
+                val t = 1_000L + step * 100L
+                s.face(t, h.toFloat())
+                s.add(t, h.toFloat(), (-70 - Sweep.Pattern.YAGI.lossDb(cos(Math.toRadians(h - 200.0)))).roundToInt())
+            }
+            assertEquals("clockwise=$clockwise", 200f, s.estimate(37_000L)!!.bearing, 4f)
+        }
+    }
+
+    @Test
+    fun panelTurnWithFadingStillPointsTheRightWay() {
+        val s = Sweep(Sweep.Pattern.PANEL)
+        for ((i, h) in (0 until 360 step 5).withIndex()) {
+            val fade = (i * 3 % 7) - 3
+            s.add(1_000L + i * 150L, h.toFloat(), (-70 - Sweep.Pattern.PANEL.lossDb(cos(Math.toRadians(h - 20.0))) + fade).roundToInt())
+        }
+        val e = s.estimate(12_000L)!!
+        assertTrue(e.toString(), kotlin.math.abs(Sweep.turn(20f, e.bearing)) <= 12) // across north
+        assertTrue(e.toString(), Sweep.locks(e))
+    }
 
     @Test
     fun fullTurnFindsTheStrongestSide() {

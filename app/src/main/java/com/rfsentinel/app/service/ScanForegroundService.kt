@@ -876,6 +876,7 @@ class ScanForegroundService : Service() {
     /** Something the phone's own Bluetooth or Wi-Fi chip heard. */
     private fun processPhone(a: Advert) {
         com.rfsentinel.app.esp.HeardBy.phone.mark(a.mac)
+        RadioReadings.heard(RadioReadings.Radio.PHONE, a.mac, a.rssi, a.timestamp)
         if (sharing()) linkOutbox?.add(LinkCodec.Sighting(LinkCodec.KIND_PHONE, a, hits = listOfNotNull(placeHit(a.mac, a.timestamp))))
         process(a)
     }
@@ -1021,6 +1022,7 @@ class ScanForegroundService : Service() {
         val now = System.currentTimeMillis()
         val mac = com.rfsentinel.app.util.MacUtil.normalize(m.mac)
         com.rfsentinel.app.esp.HeardBy.usb.mark(mac, now)
+        RadioReadings.heard(RadioReadings.Radio.USB_WIFI, mac, m.rssi, now)
         noteProbes(mac, m.probedSsids, m.rssi, now, m.wps, m.fingerprint, m.hiddenNetwork, m.probeSkeleton, m.probeTraits,
             m.previousMac?.let { com.rfsentinel.app.util.MacUtil.normalize(it) })
         val a = Advert(
@@ -1043,6 +1045,7 @@ class ScanForegroundService : Service() {
     private fun processUsbBt(r: com.rfsentinel.app.usb.UsbBluetooth.Report) {
         val a = AdvertFactory.fromHci(r)
         com.rfsentinel.app.esp.HeardBy.usbBt.mark(a.mac, a.timestamp)
+        RadioReadings.heard(RadioReadings.Radio.USB_BT, a.mac, a.rssi, a.timestamp)
         com.rfsentinel.app.usb.AntennaCheck.heardBt(a.mac, a.name, a.rssi, a.timestamp)
         if (sharing()) linkOutbox?.add(LinkCodec.Sighting(LinkCodec.KIND_PHONE, a, hits = listOfNotNull(placeHit(a.mac, a.timestamp))))
         process(a)
@@ -1051,6 +1054,7 @@ class ScanForegroundService : Service() {
     private fun processEsp(e: com.rfsentinel.app.esp.EspSighting) {
         val now = System.currentTimeMillis()
         com.rfsentinel.app.esp.HeardBy.esp.mark(e.mac, now)
+        RadioReadings.heard(RadioReadings.Radio.ESP32, e.mac, e.rssi, now)
         noteProbes(e.mac, e.probedSsids, e.rssi, now)
         if (e.hits.isNotEmpty()) {
             espHits[e.mac] = now to e.hits

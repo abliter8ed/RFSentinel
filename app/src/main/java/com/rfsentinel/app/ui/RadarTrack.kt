@@ -23,11 +23,18 @@ import kotlin.math.sqrt
  */
 object RadarTrack {
 
-    /** A settled direction ([bearing], compass degrees) from where you stood (metres in [Motion]'s frame). */
-    class Line(val x: Double, val y: Double, val bearing: Float, val weight: Float, val time: Long)
+    /**
+     * A settled direction ([bearing], compass degrees) from where you stood (metres in [Motion]'s frame), usually
+     * off by about [sigmaDeg] (a directional antenna's turn is sharper than your body's).
+     */
+    class Line(val x: Double, val y: Double, val bearing: Float, val weight: Float, val time: Long, val sigmaDeg: Double = SIGMA_DEG)
 
-    /** A raw reading heard at x/y while facing [heading]. */
-    class Reading(val x: Double, val y: Double, val heading: Float, val rssi: Int, val time: Long)
+    /**
+     * A raw reading heard at x/y while facing [heading]; [pattern]: what shaded it as you turned (your body, or the
+     * directional antenna the phone is fixed to).
+     */
+    class Reading(val x: Double, val y: Double, val heading: Float, val rssi: Int, val time: Long,
+                  val pattern: Sweep.Pattern = Sweep.Pattern.BODY)
 
     /** Signal expected 1 m away ([p0], dBm) and how fast it falls ([n]). */
     class Radio(val p0: Double, val n: Double)
@@ -54,8 +61,13 @@ object RadarTrack {
         return tracks.getOrPut(mac) { Track(Motion.generation) }
     }
 
-    /** A new reading of [mac] (the raw advert [a], heard at [time] facing [heading]); false when it was already in. */
-    fun reading(mac: String, time: Long, heading: Float, a: Advert): Boolean {
+    /**
+     * A new reading of [mac] (the raw advert [a], heard at [time] facing [heading]); false when it was already in.
+     * [rssi]: the reading itself when it came from one radio in particular (the one wearing a directional antenna,
+     * [pattern]), else the advert's.
+     */
+    fun reading(mac: String, time: Long, heading: Float, a: Advert, rssi: Int = a.rssi,
+                pattern: Sweep.Pattern = Sweep.Pattern.BODY): Boolean {
         val pos = Motion.position ?: return false
         val t = track(mac, time)
         if (time == t.fed) return false
@@ -63,20 +75,20 @@ object RadarTrack {
         t.radio = Radio(DeviceIntel.powerAt1m(a), DeviceIntel.pathLossExponent(a))
         val last = t.readings.lastOrNull()
         if (last == null || time - last.time >= READING_GAP_MS) {
-            t.readings.addLast(Reading(pos.x, pos.y, heading, a.rssi, time))
+            t.readings.addLast(Reading(pos.x, pos.y, heading, rssi, time, pattern))
             while (t.readings.size > MAX_READINGS || time - t.readings.first().time > WINDOW_MS) t.readings.removeFirst()
             t.dirty = true
         }
         return true
     }
 
-    /** A direction a turn settled on for [mac], from where you stand now. */
-    fun line(mac: String, bearing: Float, confidence: Float, time: Long) {
+    /** A direction a turn settled on for [mac], from where you stand now ([sigmaDeg]: how far off it usually is). */
+    fun line(mac: String, bearing: Float, confidence: Float, time: Long, sigmaDeg: Double = SIGMA_DEG) {
         val pos = Motion.position ?: return
         val t = track(mac, time)
         // Another turn at the same spot replaces the line there.
         t.lines.removeAll { time - it.time > WINDOW_MS || hypot(it.x - pos.x, it.y - pos.y) < SAME_SPOT_M }
-        t.lines += Line(pos.x, pos.y, bearing, confidence, time)
+        t.lines += Line(pos.x, pos.y, bearing, confidence, time, sigmaDeg)
         while (t.lines.size > MAX_LINES) t.lines.removeAt(0)
         t.dirty = true
     }
@@ -133,6 +145,7 @@ object RadarTrack {
         val rr = DoubleArray(n) { readings[it].rssi.toDouble() }
         val fs = DoubleArray(n) { sin(Math.toRadians(readings[it].heading.toDouble())) }
         val fc = DoubleArray(n) { cos(Math.toRadians(readings[it].heading.toDouble())) }
+        val shade = Array(n) { readings[it].pattern }
         // Readings at one spot share their fading: together they weigh as one.
         val perCell = HashMap<Long, Int>()
         val cell = LongArray(n) { (rx[it] / CELL_M).roundToLong() * 1_000_003L + (ry[it] / CELL_M).roundToLong() }
@@ -149,7 +162,7 @@ object RadarTrack {
             for (l in lines) {
                 val dx = px - l.x; val dy = py - l.y
                 if (dx * dx + dy * dy < 1.0) continue
-                val e = angleDiff(l.bearing.toDouble(), Math.toDegrees(atan2(dx, dy))) / SIGMA_DEG
+                val e = angleDiff(l.bearing.toDouble(), Math.toDegrees(atan2(dx, dy))) / l.sigmaDeg
                 c += LINE_WEIGHT * l.weight * e * e
             }
             if (n == 0) return c
@@ -157,9 +170,9 @@ object RadarTrack {
             for (k in 0 until n) {
                 val dx = px - rx[k]; val dy = py - ry[k]
                 val d = max(sqrt(dx * dx + dy * dy), 1.0)
-                // Your body between you and it: 0 facing it, BODY_DB with your back to it.
+                // Your body (or the antenna) between you and it: 0 facing it, its front-to-back with your back to it.
                 val facing = (dx * fs[k] + dy * fc[k]) / d
-                model[k] = tenN * log10(d) + BODY_DB * (1 - facing) / 2
+                model[k] = tenN * log10(d) + shade[k].lossDb(facing)
                 sum += w[k] * (rr[k] + model[k])
             }
             val p0 = ((sum / s2 + radio.p0 / p2) / (wSum / s2 + 1 / p2)).coerceIn(radio.p0 - P0_SPAN, radio.p0 + P0_SPAN)
@@ -177,8 +190,12 @@ object RadarTrack {
             }
             return best
         }
-        val coarse = search(o.x, o.y, RANGE_M, COARSE_M)
-        val fine = search(coarse.first, coarse.second, COARSE_M, FINE_M)
+        // A directional antenna hears much farther: search wider, in coarser steps (about as many spots either way).
+        val far = lines.any { it.sigmaDeg < SIGMA_DEG } || shade.any { !it.isBody }
+        val range = if (far) ANTENNA_RANGE_M else RANGE_M
+        val step = if (far) ANTENNA_COARSE_M else COARSE_M
+        val coarse = search(o.x, o.y, range, step)
+        val fine = search(coarse.first, coarse.second, step, FINE_M)
         return Motion.Pos(fine.first, fine.second)
     }
 
@@ -195,16 +212,21 @@ object RadarTrack {
     /** Walked this far mid-turn: that sweep starts over. */
     private const val SWEEP_MOVE_M = 5.0
     private const val CELL_M = 3.0
-    /** How far off a settled line usually is, and how much it counts against a reading. */
-    private const val SIGMA_DEG = 20.0
+    /** How far off a settled line from a chest turn usually is, and how much it counts against a reading. */
+    const val SIGMA_DEG = 20.0
     private const val LINE_WEIGHT = 2.0
     private const val SIGMA_DB = 6.0
-    /** How far a radio's power at 1 m strays from the usual, and the most it can. */
+    /** How far a radio's power at 1 m strays from the usual, and the most it can (an antenna's gain included). */
     private const val SIGMA_P0 = 8.0
     private const val P0_SPAN = 25.0
-    /** Your body's shadow with your back to it (measured 5-14 dB at 2.4 GHz). */
-    private const val BODY_DB = 8.0
     private const val RANGE_M = 120.0
     private const val COARSE_M = 6.0
+    /** With a directional antenna (its lines or readings): searched this far, in these steps. */
+    private const val ANTENNA_RANGE_M = 400.0
+    private const val ANTENNA_COARSE_M = 15.0
     private const val FINE_M = 1.0
+
+    /** How far off a directional antenna's line usually is: a third of its beam, 10° at best and no worse than a chest turn. */
+    fun sigmaFor(pattern: Sweep.Pattern): Double =
+        if (pattern.isBody) SIGMA_DEG else (pattern.beamDeg / 3.0).coerceIn(10.0, SIGMA_DEG)
 }

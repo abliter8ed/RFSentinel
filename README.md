@@ -303,6 +303,12 @@ Everything the app does, grouped by area.
   signal heard each way as you turn, then locks the direction with an arrow that turns as you turn; the radar
   shows it too. The normal build adds **Use camera**: the same sweep with the camera, which tracks where the
   phone is to the centimetre (ARCore), so walking toward the device keeps its direction and gives its distance
+- **Directional antenna sweep** (Settings → Alerts → Locate direction): fix the phone to a panel or Yagi antenna
+  on the USB WiFi adapter or an ESP32 board (upright behind it, back camera looking where it points, or flat on
+  top, top edge forward), pick that radio under *whose readings*, and Locate's sweep, beeps and radar line follow
+  only it: the sweep fits the antenna's beam (a sharp peak, often nothing heard behind it) instead of your body's
+  gentle shadow, so the direction is sharper and reaches farther, and turns from two or three spots cross on the
+  radar up to 400 m away. Locate's beeps quicken as the antenna points at the device
 - **Snooze all / Mute this** buttons on alert notifications, and an **alert volume** choice (navigation,
   media, alarm, notification or ringtone) under Alerts
 - Setup wizard (theme, region, alerts and voice, bubble, car start, camera warnings, cell alerts, camera radius, screen, permissions); Settings save themselves
@@ -1093,9 +1099,10 @@ Your own themes sit under the built-in ones: **Create a custom theme**, long-pre
 - **WiFi only sees access points.** Client devices, such as in-car laptops, are
   invisible without monitor mode.
 - **Signal strength is not distance.** Estimates are often off by 2-3×. A
-  direction only comes from turning round with the phone (your body's shadow),
-  and it is rough: reflections indoors and between buildings can point it the
-  wrong way, so sweep again somewhere else to cross-check.
+  direction only comes from turning round with the phone (your body's shadow,
+  or a directional antenna fixed to it), and it is rough: reflections indoors
+  and between buildings can point it the wrong way, so sweep again somewhere
+  else to cross-check.
 - **Bluetooth needs the phone screen on.** With the screen off, Android pauses
   app Bluetooth scanning, and on some phones (Pixel tested) nothing gets through
   until the screen comes back on. WiFi, the fake-cell checks, known-camera

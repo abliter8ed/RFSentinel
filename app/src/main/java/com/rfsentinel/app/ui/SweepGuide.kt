@@ -106,7 +106,14 @@ class SweepGuide(private val activity: Activity) {
             val st = LiveRead.sweepState() ?: run { dismiss(); return } // Locate ended
             if (step == Step.SWEEP && st.locked != null) { go(Step.LOCKED); return }
             when (step) {
-                Step.HOW -> {
+                Step.HOW -> if (st.antenna != null) {
+                    label.text = "1 · How to hold it"
+                    title.text = "Phone fixed to the ${if (st.antenna == com.rfsentinel.app.util.Prefs.SweepAntenna.YAGI) "Yagi" else "antenna"}"
+                    detail.text = "Upright behind it with the back camera looking where it points, or flat on top with " +
+                        "the top edge forward. Turn slowly on the spot, all the way round, holding it level.\n\n" +
+                        "The antenna hears best where it points, so the signal peaks when it faces the device." +
+                        (st.radio?.let { "\n\nReadings from: ${it.label}." } ?: "")
+                } else {
                     label.text = "1 · How to hold it"
                     title.text = "Phone against your chest"
                     detail.text = "Screen facing you. Turn slowly on the spot, all the way round.\n\n" +
@@ -115,12 +122,13 @@ class SweepGuide(private val activity: Activity) {
                 Step.SWEEP -> {
                     label.text = "2 · Sweeping"
                     title.text = when {
-                        !st.upright -> "Hold it upright on your chest"
+                        st.antenna == null && !st.upright -> "Hold it upright on your chest"
                         st.covered >= Sweep.MIN_SECTORS -> "Once more round, a little slower"
                         else -> "Keep turning"
                     }
-                    val rssi = LiveRead.current()?.rssi
-                    detail.text = (rssi?.let { "$it dBm · " } ?: "Not heard right now · ") +
+                    val rssi = if (st.radio != null) LiveRead.chosenRssi() else LiveRead.current()?.rssi
+                    detail.text = (rssi?.let { "$it dBm · " } ?: st.radio?.let { "Not heard by ${it.inSentence} right now · " }
+                        ?: "Not heard right now · ") +
                         "the ring fills with the signal heard each way, warmer = stronger" +
                         (st.estimate?.let { "\nSure so far: ${(it.confidence * 100).toInt()}%" } ?: "")
                 }

@@ -4,6 +4,8 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -14,14 +16,54 @@ import kotlin.math.sqrt
  * falls once (your back to it). Readings go into [SECTORS] compass sectors; [estimate] fits that one rise and fall
  * and gives the direction with a confidence. Pure (unit-tested): the heading (gyro + magnetometer, [Compass]) and
  * signal readings come from [LiveRead].
+ *
+ * With a directional antenna ([pattern] not [Pattern.BODY]: a Yagi or panel on the USB WiFi adapter or the ESP32
+ * board, the phone fixed to it) the same turn shows a sharp peak where the antenna points at the device, and the
+ * back of the turn often hears nothing at all. [estimate] then fits that antenna's beam instead.
  */
-class Sweep {
+class Sweep(val pattern: Pattern = Pattern.BODY) {
 
     /**
      * [bearing]: compass degrees the device most likely is; [confidence] 0..1 (how much of the turn is covered and
      * how well one rise and fall explains the readings); [frontBackDb]: how much stronger facing it than turned away.
      */
     data class Estimate(val bearing: Float, val confidence: Float, val frontBackDb: Float)
+
+    /**
+     * How much weaker the signal gets as what turns (your body, or an antenna the phone is fixed to) faces away from
+     * the device: [frontBackDb] with its back to it, and 3 dB down [beamDeg] wide (0 for the body, which only
+     * shades the back half: one gentle rise and fall over the turn). Pure.
+     */
+    data class Pattern(val frontBackDb: Float, val beamDeg: Float) {
+        val isBody get() = beamDeg <= 0f
+
+        /**
+         * The shape's exponent: 1 for the body (a plain rise and fall, as [RadarTrack] has always modelled it),
+         * smaller for a beam, so the signal is already 3 dB down at half the beam width off its axis.
+         */
+        val exponent: Double = if (isBody) 1.0 else {
+            val half = (1 - cos(Math.toRadians(beamDeg.coerceIn(10f, 170f) / 2.0))) / 2
+            (ln(3.0 / frontBackDb.coerceAtLeast(4f)) / ln(half)).coerceIn(0.1, 1.0)
+        }
+
+        /** 0 facing the device, 1 with the back to it; [cosOff]: cosine of the angle off the device's direction. */
+        fun shape(cosOff: Double): Double {
+            val s = ((1 - cosOff) / 2).coerceIn(0.0, 1.0)
+            return if (exponent == 1.0) s else s.pow(exponent)
+        }
+
+        /** dB lost at [cosOff] off the device's direction. */
+        fun lossDb(cosOff: Double) = frontBackDb * shape(cosOff)
+
+        companion object {
+            /** Your body, the phone on your chest (measured 5-14 dB at 2.4 GHz). */
+            val BODY = Pattern(8f, 0f)
+            /** A flat panel or patch antenna (ALFA APA-M25 and the like): about 65° wide. */
+            val PANEL = Pattern(15f, 65f)
+            /** A WiFi Yagi (about 50 cm long): about 30° wide. */
+            val YAGI = Pattern(16f, 30f)
+        }
+    }
 
     private class Reading(val time: Long, val heading: Float, val rssi: Int)
     private val readings = ArrayDeque<Reading>()
@@ -82,6 +124,16 @@ class Sweep {
         return maxOf(SILENT_MS, 2 * gaps[gaps.size / 2])
     }
 
+    /** Where in each sector its readings were heard (their mean heading, compass degrees), null where none. */
+    private fun heardHeadings(now: Long): Array<Float?> {
+        val s = DoubleArray(SECTORS); val c = DoubleArray(SECTORS); val n = IntArray(SECTORS)
+        for (r in readings) if (now - r.time <= WINDOW_MS) {
+            val i = sector(r.heading); val t = Math.toRadians(r.heading.toDouble())
+            s[i] += sin(t); c[i] += cos(t); n[i]++
+        }
+        return Array(SECTORS) { i -> if (n[i] == 0) null else ((Math.toDegrees(atan2(s[i], c[i])) % 360 + 360) % 360).toFloat() }
+    }
+
     private fun heard(now: Long): Array<Float?> {
         val by = Array(SECTORS) { ArrayList<Int>() }
         for (r in readings) if (now - r.time <= WINDOW_MS) by[sector(r.heading)] += r.rssi
@@ -91,9 +143,10 @@ class Sweep {
     /**
      * Fits one rise and fall over the turn (the first harmonic of the signal against the heading, least squares
      * over the sectors heard, so skipped ones don't tilt it): its peak is the direction. Null until [MIN_SECTORS]
-     * are covered, [MIN_HEARD] of them heard.
+     * are covered, [MIN_HEARD] of them heard. With a directional antenna: [beamEstimate].
      */
     fun estimate(now: Long): Estimate? {
+        if (!pattern.isBody) return beamEstimate(now)
         val m = sectors(now)
         val k = m.indices.filter { m[it] != null }
         val covered = covered(m)
@@ -123,6 +176,61 @@ class Sweep {
         val nullFactor = if (behind != null && behind <= weakest + NULL_TOLERANCE_DB) 1f else 0.75f
         val confidence = covered.toFloat() / SECTORS * (amp / (amp + rest + NOISE_DB)).toFloat() * nullFactor
         return Estimate(bearing, confidence.coerceIn(0f, 1f), (2 * amp).toFloat())
+    }
+
+    /**
+     * A directional antenna's turn: the [pattern]'s beam fitted to the sectors, tried every [BEAM_STEP_DEG]° round
+     * the compass (for each, the level and the front-to-back contrast by weighted least squares, the stronger side
+     * weighing more, as above); the best fit with the signal strongest in front is the direction. A beam hears little
+     * or nothing behind it, so [MIN_HEARD_BEAM] heard sectors are enough as long as the turn is covered (sectors
+     * faced in silence count, [sectors]). Each heard sector sits where its readings were heard ([heardHeadings]),
+     * not at its centre: a slow turn keeps only each sector's newest few, all at its far end, which would pull a
+     * sharp beam's direction back by up to half a sector. Null until then.
+     */
+    private fun beamEstimate(now: Long): Estimate? {
+        val m = sectors(now)
+        val k = m.indices.filter { m[it] != null }
+        val covered = covered(m)
+        if (covered < MIN_SECTORS || heard(now).count { it != null } < MIN_HEARD_BEAM || k.size < 3) return null
+        val at = heardHeadings(now)
+        fun angle(i: Int) = (at[i] ?: centre(i)).toDouble()
+        val lo = k.minOf { m[it]!! }; val span = (k.maxOf { m[it]!! } - lo).coerceAtLeast(1f)
+        val w = DoubleArray(k.size) { 1.0 + FRONT_WEIGHT * (m[k[it]]!! - lo) / span }
+        val y = DoubleArray(k.size) { m[k[it]]!!.toDouble() }
+        val ws = w.sum()
+        var best: Triple<Int, Double, Double>? = null // bearing, level, contrast
+        var bestCost = Double.MAX_VALUE
+        val x = DoubleArray(k.size)
+        for (b in 0 until 360 step BEAM_STEP_DEG) {
+            // m = level - contrast * shape: a straight line in the shape, fitted by weighted least squares.
+            for (j in k.indices) x[j] = pattern.shape(cos(Math.toRadians(angle(k[j]) - b)))
+            var xm = 0.0; var ym = 0.0
+            for (j in k.indices) { xm += w[j] * x[j]; ym += w[j] * y[j] }
+            xm /= ws; ym /= ws
+            var sxx = 0.0; var sxy = 0.0
+            for (j in k.indices) { val dx = x[j] - xm; sxx += w[j] * dx * dx; sxy += w[j] * dx * (y[j] - ym) }
+            if (sxx < 1e-9) continue
+            val contrast = -sxy / sxx
+            if (contrast <= 0) continue // weaker where it points: the wrong way round
+            val level = ym + contrast * xm
+            var cost = 0.0
+            for (j in k.indices) { val r = y[j] - level + contrast * x[j]; cost += w[j] * r * r }
+            if (cost < bestCost) { bestCost = cost; best = Triple(b, level, contrast) }
+        }
+        val (b, level, contrast) = best ?: return null
+        // What the beam leaves unexplained: fading, reflections and the antenna's side lobes.
+        val rest = sqrt(k.sumOf { i ->
+            val r = m[i]!! - level + contrast * pattern.shape(cos(Math.toRadians(angle(i) - b))); r * r
+        } / k.size)
+        val bearing = b.toFloat()
+        // The weakest should be somewhere behind the antenna (its back and sides), not off to one side of the peak.
+        val weakest = k.minOf { m[it]!! }
+        val behind = k.filter { abs(turn(bearing + 180f, centre(it))) <= BEAM_NULL_SLACK_DEG }.minOfOrNull { m[it]!! }
+        val nullFactor = if (behind != null && behind <= weakest + NULL_TOLERANCE_DB) 1f else 0.75f
+        // Half the contrast, like the rise and fall's amplitude above, so a lock means the same sureness either way.
+        val amp = contrast / 2
+        val confidence = covered.toFloat() / SECTORS * (amp / (amp + rest + NOISE_DB)).toFloat() * nullFactor
+        return Estimate(bearing, confidence.coerceIn(0f, 1f), contrast.toFloat())
     }
 
     /** Gaussian elimination of a 3 x 3 system (augmented); null when singular. */
@@ -176,6 +284,12 @@ class Sweep {
         /** The null counts as behind you within this of the opposite side, and within this many dB of the weakest. */
         private const val NULL_SLACK_DEG = 60f
         private const val NULL_TOLERANCE_DB = 1f
+        /** A directional antenna: heard in this many sectors is enough (it may hear nothing behind it at all). */
+        const val MIN_HEARD_BEAM = 2
+        /** A beam's weakest counts as behind it anywhere over its back and sides. */
+        private const val BEAM_NULL_SLACK_DEG = 100f
+        /** The beam fit tries a direction every this many degrees. */
+        private const val BEAM_STEP_DEG = 1
         const val SETTLE_DEG = 20f
         const val SETTLE_MS = 1_000L
 

@@ -69,7 +69,13 @@ object LiveRead {
     private var appContext: Context? = null
 
     // ---- Sweep (main thread): compass heading + each new signal reading while locating ----
-    private val sweep = Sweep()
+    private var sweep = Sweep()
+    /** What turns (Settings > Alerts > Locate direction), read when Locate starts. */
+    private var antenna = Prefs.SweepAntenna.BODY
+    /** Whose readings the sweep and the beeps follow, read when Locate starts. */
+    private var radio = Prefs.SweepRadio.ANY
+    /** A directional antenna turns instead of your body: the phone is fixed to it, upright or flat. */
+    val antennaMode get() = antenna != Prefs.SweepAntenna.BODY
     /** The way the phone faces (true north, flat or upright), shared with the radar. */
     private var compass: Compass? = null
     /** Compass degrees the phone faces, null without a compass or before its first reading. */
@@ -95,9 +101,13 @@ object LiveRead {
     /** "Warmer" pings come no closer together than this: walking straight at it would ping at every step. */
     private const val WARMER_GAP_MS = 700L
 
-    /** The sweep as the Locate guide draws it. [moved]: metres walked since it locked. */
+    /**
+     * The sweep as the Locate guide draws it. [moved]: metres walked since it locked. [antenna]: the directional
+     * antenna turning instead of your body, and [radio] whose readings it follows (null: your body, any radio).
+     */
     class SweepState(val heading: Float?, val sectors: Array<Float?>, val covered: Int,
-                     val estimate: Sweep.Estimate?, val locked: Sweep.Estimate?, val moved: Float?, val upright: Boolean)
+                     val estimate: Sweep.Estimate?, val locked: Sweep.Estimate?, val moved: Float?, val upright: Boolean,
+                     val antenna: Prefs.SweepAntenna? = null, val radio: Prefs.SweepRadio? = null)
 
     // ---- Pinpoint (the scan's pipeline thread) ----
     private var pinMac: String? = null
@@ -114,6 +124,10 @@ object LiveRead {
         appContext = context.applicationContext
         locating = mac
         followed = null
+        antenna = Prefs.sweepAntenna(context)
+        radio = Prefs.sweepRadio(context)
+        sweep = Sweep(pattern())
+        com.rfsentinel.app.service.RadioReadings.watch(listOf(mac))
         sweep.clear(); sweepFed = 0L; lock = null; lockedAt = null; sweepFrom = null
         heardAt = 0L; heardGap = Long.MAX_VALUE; hot = com.rfsentinel.app.detect.HotCold(); warmerAt = 0L
         compass = Compass(context).also { c ->
@@ -139,8 +153,48 @@ object LiveRead {
         // Placed (it stays put as you walk): no need to sweep again.
         val moved = if (RadarTrack.place(mac, now) != null) null
             else lockedAt?.let { a -> com.rfsentinel.app.service.ScanForegroundService.lastFix?.distanceTo(a) }
-        return SweepState(heading, sweep.sectors(now), sweep.covered(now), sweep.estimate(now), held(now), moved, compass?.upright == true)
+        return SweepState(heading, sweep.sectors(now), sweep.covered(now), sweep.estimate(now), held(now), moved,
+            compass?.upright == true, antenna.takeIf { antennaMode }, radio.takeIf { it != Prefs.SweepRadio.ANY })
     }
+
+    /** The beam the sweep fits: your body's shadow, or the chosen antenna's. */
+    private fun pattern(): Sweep.Pattern = when (antenna) {
+        Prefs.SweepAntenna.BODY -> Sweep.Pattern.BODY
+        Prefs.SweepAntenna.PANEL -> Sweep.Pattern.PANEL
+        Prefs.SweepAntenna.YAGI -> Sweep.Pattern.YAGI
+    }
+
+    /**
+     * The newest reading of [target] the sweep and the beeps go by: from any radio (the advert the list shows), or
+     * only from the one chosen to wear the directional antenna. When, how strong, and the advert (null if the list
+     * no longer has one: the sweep still takes the reading).
+     */
+    private fun newest(target: String): Triple<Long, Int, com.rfsentinel.app.detect.Advert?>? {
+        val listed = DeviceRegistry.lastHeard(target)
+        val r = when (radio) {
+            Prefs.SweepRadio.ANY -> return listed?.let { (t, a) -> Triple(t, a.rssi, a) }
+            Prefs.SweepRadio.PHONE -> com.rfsentinel.app.service.RadioReadings.Radio.PHONE
+            Prefs.SweepRadio.USB_WIFI -> com.rfsentinel.app.service.RadioReadings.Radio.USB_WIFI
+            Prefs.SweepRadio.USB_BT -> com.rfsentinel.app.service.RadioReadings.Radio.USB_BT
+            Prefs.SweepRadio.ESP32 -> com.rfsentinel.app.service.RadioReadings.Radio.ESP32
+        }
+        val reading = com.rfsentinel.app.service.RadioReadings.last(r, target) ?: return null
+        return Triple(reading.time, reading.rssi, listed?.second)
+    }
+
+    /** The newest reading (dBm) from the radio the sweep follows, null when it hasn't heard the device lately. Main thread. */
+    fun chosenRssi(now: Long = System.currentTimeMillis()): Int? =
+        heardRssi.takeIf { locating != null && heardAt > 0L && now - heardAt <= HEARD_MS }
+
+    /** Only one radio's readings count, and it hasn't heard the device lately while the others have. Main thread. */
+    private fun chosenMissing(now: Long): Boolean {
+        if (radio == Prefs.SweepRadio.ANY || chosenRssi(now) != null) return false
+        val target = followed ?: locating ?: return false
+        return DeviceRegistry.lastHeard(target)?.let { now - it.first <= HEARD_MS } == true
+    }
+
+    /** The radar leaves [mac] to Locate while a directional antenna sweeps it: its own sweep assumes your body. */
+    fun antennaSweeping(mac: String): Boolean = antennaMode && locating != null && (mac == locating || mac == followed)
 
     /** The lock, turned to where the device is from where you stand now once [RadarTrack] placed it. */
     private fun held(now: Long): Sweep.Estimate? {
@@ -161,6 +215,7 @@ object LiveRead {
         main.removeCallbacks(sample)
         val was = locating != null
         locating = null; followed = null
+        com.rfsentinel.app.service.RadioReadings.watch(emptyList())
         compass?.stop(); compass = null
         if (was) { Motion.stop(); tick() }
     }
@@ -174,6 +229,7 @@ object LiveRead {
             if (liveMac != followed) {
                 if (followed != null) Toast.makeText(ctx, "It changed its address - still following it", Toast.LENGTH_SHORT).show()
                 followed = liveMac
+                com.rfsentinel.app.service.RadioReadings.watch(listOf(mac, liveMac))
             }
             // Out of range (gone from the list): Locate ends, as on the device screen.
             DeviceRegistry.get(liveMac) ?: DeviceRegistry.get(mac) ?: run { stopLocate(); return }
@@ -199,26 +255,27 @@ object LiveRead {
             val now = System.currentTimeMillis()
             val t0 = tickAt; val h0 = tickHeading ?: h
             tickAt = now; tickHeading = h
-            // Only on your chest: held flat it isn't the sweep the guide shows.
-            if (compass?.upright != true) return
+            // Only on your chest: held flat it isn't the sweep the guide shows. A phone fixed to an antenna faces
+            // where the antenna points either way: upright, the back camera's way; flat, the top edge's.
+            if (!antennaMode && compass?.upright != true) return
             val pos = Motion.position
             val from = sweepFrom
             if (lock == null && pos != null && from != null && kotlin.math.hypot(pos.x - from.x, pos.y - from.y) > SWEEP_MOVE_M) {
                 sweep.clear(); sweepFrom = null
             }
             sweep.face(now, h)
-            val (seen, a) = DeviceRegistry.lastHeard(followed ?: mac) ?: return
+            val (seen, rssi, a) = newest(followed ?: mac) ?: return
             if (seen == sweepFed) return
             sweepFed = seen
             val facing = Sweep.headingAt(seen, t0, h0, now, h)
-            sweep.add(seen, facing, a.rssi)
+            sweep.add(seen, facing, rssi)
             if (sweepFrom == null) sweepFrom = pos
-            RadarTrack.reading(mac, seen, facing, a)
+            if (a != null) RadarTrack.reading(mac, seen, facing, a, rssi, sweep.pattern)
             if (lock != null) return
             val e = sweep.settled(seen) ?: return
             lock = e
             lockedAt = com.rfsentinel.app.service.ScanForegroundService.lastFix
-            RadarTrack.line(mac, e.bearing, e.confidence, seen)
+            RadarTrack.line(mac, e.bearing, e.confidence, seen, RadarTrack.sigmaFor(sweep.pattern))
             appContext?.let { AlertPlayer.vibrate(it, longArrayOf(0, 60, 90, 60)) }
             tick()
         }
@@ -226,17 +283,18 @@ object LiveRead {
 
     /**
      * Each new raw reading of the located device, compass or not: the beeps' rate and freshness, and the hunt's
-     * strongest reading with where you stood. A new strongest is "warmer": a rising chirp and a tap.
+     * strongest reading with where you stood. A new strongest is "warmer": a rising chirp and a tap. From the
+     * chosen radio only, like the sweep: with a directional antenna the beeps quicken as it points at the device.
      */
     private fun hotCold(mac: String) {
-        val (seen, a) = DeviceRegistry.lastHeard(followed ?: mac) ?: return
+        val (seen, rssi, _) = newest(followed ?: mac) ?: return
         if (seen == heardAt) return
         heardGap = if (heardAt == 0L) Long.MAX_VALUE else seen - heardAt
-        heardAt = seen; heardRssi = a.rssi
+        heardAt = seen; heardRssi = rssi
         if (Motion.generation != hotFrame) { hotFrame = Motion.generation; hot.lostPlace() }
         val pos = Motion.position
         val now = System.currentTimeMillis()
-        if (hot.add(a.rssi, pos?.x, pos?.y) && now - warmerAt >= WARMER_GAP_MS) {
+        if (hot.add(rssi, pos?.x, pos?.y) && now - warmerAt >= WARMER_GAP_MS) {
             warmerAt = now
             appContext?.let { AlertPlayer.locateWarmer(it) }
         }
@@ -301,8 +359,14 @@ object LiveRead {
     /** The sweep's hint while locating: how to turn, then the locked direction. Null without a compass. Main thread. */
     fun sweepText(now: Long = System.currentTimeMillis()): String? {
         val h = heading ?: return null
-        val l = held(now) ?: return if (compass?.upright != true) "Hold the phone upright on your chest"
-            else "Phone on your chest, turn round: ${sweep.covered(now) * 360 / Sweep.SECTORS}° of 360°"
+        val turned = "${sweep.covered(now) * 360 / Sweep.SECTORS}° of 360°"
+        val l = held(now) ?: return when {
+            chosenMissing(now) -> "${radio.inSentence.replaceFirstChar { it.uppercase() }} hasn't heard it lately: the sweep and beeps follow only that radio " +
+                "(Settings > Alerts > Locate direction)"
+            antennaMode -> "Aim the antenna and turn slowly: $turned"
+            compass?.upright != true -> "Hold the phone upright on your chest"
+            else -> "Phone on your chest, turn round: $turned"
+        }
         val moved = sweepState(now)?.moved?.takeIf { it > SWEEP_STALE_M }
         val far = locating?.let { RadarTrack.place(it, now) }?.let { " · ~" + DeviceIntel.formatDistance(it.distanceM.toDouble()) }.orEmpty()
         return "${Sweep.compassPoint(l.bearing)}$far · ${turnText(Sweep.turn(h, l.bearing))} · " +

@@ -22,6 +22,31 @@ class RadarTrackTest {
     }
 
     @Test
+    fun yagiTurnsCrossFartherThanAChestTurnReaches() {
+        // Device 300 m north of the start: due north from there, NW from 300 m east (two Yagi turns).
+        val sigma = RadarTrack.sigmaFor(Sweep.Pattern.YAGI)
+        assertEquals(10.0, sigma, 0.001)
+        val p = RadarTrack.solve(listOf(RadarTrack.Line(0.0, 0.0, 0f, 1f, 0L, sigma), RadarTrack.Line(300.0, 0.0, 315f, 1f, 0L, sigma)),
+            emptyList(), ble)!!
+        assertEquals(0.0, p.x, 8.0)
+        assertEquals(300.0, p.y, 8.0)
+    }
+
+    @Test
+    fun yagiReadingsAlongAWalkGiveTheRange() {
+        // One Yagi turn at the start found it east; then walked north with the antenna pointed east. Device 80 m east.
+        val yagi = Sweep.Pattern.YAGI
+        val readings = (0..60 step 2).map { s ->
+            val y = s - 30.0
+            val d = hypot(80.0, y)
+            val facing = 80.0 / d // pointed east: cos of the angle off the device
+            RadarTrack.Reading(0.0, y, 90f, (-50 - 25 * log10(d) - yagi.lossDb(facing)).toInt(), s * 1_000L, yagi)
+        }
+        val p = RadarTrack.solve(listOf(RadarTrack.Line(0.0, -30.0, 69f, 1f, 0L, RadarTrack.sigmaFor(yagi))), readings, ble)!!
+        assertTrue("${p.x} ${p.y}", hypot(p.x - 80.0, p.y) < 20.0)
+    }
+
+    @Test
     fun twoTurnsCrossAtTheDevice() {
         // Device 50 m east and 50 m north: NE from the start, NW from 100 m further east.
         val p = RadarTrack.solve(listOf(RadarTrack.Line(0.0, 0.0, 45f, 1f, 0L), RadarTrack.Line(100.0, 0.0, 315f, 1f, 0L)), emptyList(), ble)!!

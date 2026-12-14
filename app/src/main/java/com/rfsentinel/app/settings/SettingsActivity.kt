@@ -1319,6 +1319,14 @@ class SettingsActivity : AppCompatActivity() {
         info(binding.radarDotsLabel, "Most dots have no real direction (one antenna can't tell). Stay in place keeps them still; turn with north moves them with the compass.")
         locateFeedbackLabel?.let { info(it, "How Locate on a device's screen leads you to it. Vibration taps come at the beeps' pace, " +
             "faster, longer and stronger as the signal gets stronger, so you can hunt with the sound off.") }
+        sweepAntennaLabel?.let { info(it, "What Locate's direction sweep turns. Phone on your chest: your body shades the signal " +
+            "from behind, a rough direction at close range.\n\nPanel or Yagi: a directional antenna on a USB WiFi adapter or an " +
+            "ESP32 board, with the phone fixed to it (upright behind it, back camera looking where it points, or flat on top, " +
+            "top edge forward). The antenna hears best where it points, so the direction is sharper and reaches farther; " +
+            "turns from two or three spots cross on the radar and map.") }
+        sweepRadioLabel?.let { info(it, "Whose readings Locate's sweep and beeps follow. Pick the radio wearing the directional " +
+            "antenna: the phone's own Bluetooth and WiFi hear the device from every side and blur the direction. " +
+            "Any radio: the newest reading from whichever heard it.") }
         info(binding.radarBeepSwitch, "After an alert, ticks like a Geiger counter while the flagged device is heard: slow when it's far, fast when it's close.")
         info(binding.usbQuickClearSwitch, "A USB WiFi adapter goes through every channel in seconds. When a sweep no longer hears a device, its alert and beeps end right away instead of after the next phone scan.")
         info(binding.detectorSoundSwitch, "Alerts use radar-detector tones (Ka, K and X) and say \"GPS connected\" when the first GPS fix comes in.")
@@ -1429,6 +1437,35 @@ class SettingsActivity : AppCompatActivity() {
         box.addView(label, at)
         box.addView(group, at + 1, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT))
         locateFeedbackLabel = label; locateFeedbackGroup = group
+    }
+
+    private var sweepAntennaLabel: TextView? = null
+    private var sweepAntennaGroup: android.widget.RadioGroup? = null
+    private var sweepRadioLabel: TextView? = null
+    private var sweepRadioGroup: android.widget.RadioGroup? = null
+
+    /**
+     * Settings > Alerts > Locate direction: what turns during Locate's sweep (you, or a directional antenna with the
+     * phone fixed to it) and whose readings it follows. Under Locate feedback, built like it (no more view ids).
+     */
+    private fun addLocateDirection() {
+        val box = binding.radarBeepSwitch.parent as? android.view.ViewGroup ?: return
+        fun params() = android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT)
+        fun choices(names: List<String>, checked: Int) = android.widget.RadioGroup(this).also { g ->
+            for (name in names) g.addView(android.widget.RadioButton(this).apply { id = View.generateViewId(); text = name }, params())
+            g.checkIndex(checked)
+        }
+        val antennaLabel = TextView(this, null, 0, R.style.SettingsLabel).apply { text = "Locate direction: what turns" }
+        val antennaGroup = choices(Prefs.SweepAntenna.entries.map { it.label }, Prefs.sweepAntenna(this).ordinal)
+        val radioLabel = TextView(this, null, 0, R.style.SettingsLabel).apply { text = "Locate direction: whose readings" }
+        val radioGroup = choices(Prefs.SweepRadio.entries.map { it.label }, Prefs.sweepRadio(this).ordinal)
+        var at = box.indexOfChild(binding.radarBeepSwitch)
+        box.addView(antennaLabel, at++)
+        box.addView(antennaGroup, at++, params())
+        box.addView(radioLabel, at++)
+        box.addView(radioGroup, at, params())
+        sweepAntennaLabel = antennaLabel; sweepAntennaGroup = antennaGroup
+        sweepRadioLabel = radioLabel; sweepRadioGroup = radioGroup
     }
     private val android.widget.RadioGroup.checkedIndex get() = indexOfChild(findViewById(checkedRadioButtonId))
 
@@ -3370,6 +3407,7 @@ class SettingsActivity : AppCompatActivity() {
         setupSnoozeLength()
         binding.radarBeepSwitch.isChecked = Prefs.radarBeep(this)
         addLocateFeedback()
+        addLocateDirection()
         binding.usbQuickClearSwitch.isChecked = Prefs.usbQuickClear(this)
         binding.detectorSoundSwitch.isChecked = Prefs.detectorSound(this)
         binding.startupSweepSwitch.isChecked = Prefs.startupSweep(this)
@@ -3741,6 +3779,8 @@ class SettingsActivity : AppCompatActivity() {
         Prefs.setRadarSweepLine(this, binding.radarSweepSwitch.isChecked)
         Prefs.setRadarBeep(this, binding.radarBeepSwitch.isChecked)
         locateFeedbackGroup?.let { g -> Prefs.setLocateFeedback(this, Prefs.LocateFeedback.entries[g.checkedIndex.coerceAtLeast(0)]) }
+        sweepAntennaGroup?.let { g -> Prefs.setSweepAntenna(this, Prefs.SweepAntenna.entries[g.checkedIndex.coerceAtLeast(0)]) }
+        sweepRadioGroup?.let { g -> Prefs.setSweepRadio(this, Prefs.SweepRadio.entries[g.checkedIndex.coerceAtLeast(0)]) }
         Prefs.setUsbQuickClear(this, binding.usbQuickClearSwitch.isChecked)
         Prefs.setDetectorSound(this, binding.detectorSoundSwitch.isChecked)
         Prefs.setStartupSweep(this, binding.startupSweepSwitch.isChecked)
