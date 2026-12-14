@@ -309,6 +309,18 @@ Everything the app does, grouped by area.
   only it: the sweep fits the antenna's beam (a sharp peak, often nothing heard behind it) instead of your body's
   gentle shadow, so the direction is sharper and reaches farther, and turns from two or three spots cross on the
   radar up to 400 m away. Locate's beeps quicken as the antenna points at the device
+- **Antenna array: direction without turning** (Settings → Alerts → Locate direction → Antenna array): fixed
+  directional antennas pointing different ways, back-to-back around one post (eight every 45°: small 2.4 GHz PCB
+  Yagis on Seeed XIAO ESP32-C3 boards do; six or four work too), each on its own ESP32 board running the RFS-DF
+  sector firmware (`firmware/rfs-df-sector`, through a powered USB hub) or one antenna of a USB WiFi adapter with
+  several (AWUS1900: four). Every packet heard by two antennas gives the device's side at once from how much
+  stronger one hears it, WiFi or Bluetooth, so Locate shows a live arrow with how sure it is, on foot or on a car's
+  roof; with the phone fixed to the array (or the car's GPS course) that's a compass bearing, and lines from along
+  the way cross on the radar to place it. Turning the array meanwhile costs nothing, and a tag that advertises
+  only every few seconds is followed over a longer stretch. **Antenna array setup** shows each antenna live and
+  marks the loudest (hold a phone against an antenna to tell boards apart; Blink flashes a board's LED where it
+  has one), sets where each points (every 15°) and calibrates them (one slow turn), flagging an antenna that
+  hears far less than the rest (a connector that doesn't mate)
 - **Snooze all / Mute this** buttons on alert notifications, and an **alert volume** choice (navigation,
   media, alarm, notification or ringtone) under Alerts
 - Setup wizard (theme, region, alerts and voice, bubble, car start, camera warnings, cell alerts, camera radius, screen, permissions); Settings save themselves
@@ -1100,9 +1112,10 @@ Your own themes sit under the built-in ones: **Create a custom theme**, long-pre
   invisible without monitor mode.
 - **Signal strength is not distance.** Estimates are often off by 2-3×. A
   direction only comes from turning round with the phone (your body's shadow,
-  or a directional antenna fixed to it), and it is rough: reflections indoors
-  and between buildings can point it the wrong way, so sweep again somewhere
-  else to cross-check.
+  or a directional antenna fixed to it) or from an antenna array, and it is
+  rough: reflections indoors and between buildings can point it the wrong way
+  (an array is typically within 10-15°, sometimes 30° or more off), so check it
+  from somewhere else.
 - **Bluetooth needs the phone screen on.** With the screen off, Android pauses
   app Bluetooth scanning, and on some phones (Pixel tested) nothing gets through
   until the screen comes back on. WiFi, the fake-cell checks, known-camera

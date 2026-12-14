@@ -74,8 +74,13 @@ object LiveRead {
     private var antenna = Prefs.SweepAntenna.BODY
     /** Whose readings the sweep and the beeps follow, read when Locate starts. */
     private var radio = Prefs.SweepRadio.ANY
-    /** A directional antenna turns instead of your body: the phone is fixed to it, upright or flat. */
+    /** A directional antenna turns instead of your body (the phone fixed to it, upright or flat), or an antenna array. */
     val antennaMode get() = antenna != Prefs.SweepAntenna.BODY
+    /** The antenna array's direction (fixed antennas pointing different ways, nothing turns), while Locate uses one. */
+    private var arrayLocate: ArrayLocate? = null
+    val arrayMode get() = arrayLocate != null
+    /** Locate's antenna array, for its guide. Main thread. */
+    internal fun array(): ArrayLocate? = arrayLocate
     /** The way the phone faces (true north, flat or upright), shared with the radar. */
     private var compass: Compass? = null
     /** Compass degrees the phone faces, null without a compass or before its first reading. */
@@ -126,6 +131,9 @@ object LiveRead {
         followed = null
         antenna = Prefs.sweepAntenna(context)
         radio = Prefs.sweepRadio(context)
+        arrayLocate = if (antenna == Prefs.SweepAntenna.ARRAY) ArrayLocate(context, mac) else null
+        // With the array every antenna's readings count: the beeps go by the device's newest, from any of them.
+        if (arrayLocate != null) radio = Prefs.SweepRadio.ANY
         sweep = Sweep(pattern())
         com.rfsentinel.app.service.RadioReadings.watch(listOf(mac))
         sweep.clear(); sweepFed = 0L; lock = null; lockedAt = null; sweepFrom = null
@@ -162,6 +170,7 @@ object LiveRead {
         Prefs.SweepAntenna.BODY -> Sweep.Pattern.BODY
         Prefs.SweepAntenna.PANEL -> Sweep.Pattern.PANEL
         Prefs.SweepAntenna.YAGI -> Sweep.Pattern.YAGI
+        Prefs.SweepAntenna.ARRAY -> arrayLocate?.df?.pattern ?: Sweep.Pattern.PANEL // nothing sweeps with the array
     }
 
     /**
@@ -206,7 +215,10 @@ object LiveRead {
     /** The locked direction (compass degrees) of [mac] while it is being located, for the radar. Main thread. */
     fun sweptBearing(mac: String): Float? {
         val m = locating ?: return null
-        return held(System.currentTimeMillis())?.bearing?.takeIf { mac == m || mac == followed }
+        if (mac != m && mac != followed) return null
+        val now = System.currentTimeMillis()
+        arrayLocate?.let { return it.bearing(now) }
+        return held(now)?.bearing
     }
 
     /** Main thread. */
@@ -216,6 +228,7 @@ object LiveRead {
         val was = locating != null
         locating = null; followed = null
         com.rfsentinel.app.service.RadioReadings.watch(emptyList())
+        arrayLocate?.stop(); arrayLocate = null
         compass?.stop(); compass = null
         if (was) { Motion.stop(); tick() }
     }
@@ -230,6 +243,7 @@ object LiveRead {
                 if (followed != null) Toast.makeText(ctx, "It changed its address - still following it", Toast.LENGTH_SHORT).show()
                 followed = liveMac
                 com.rfsentinel.app.service.RadioReadings.watch(listOf(mac, liveMac))
+                arrayLocate?.follow(listOf(mac, liveMac))
             }
             // Out of range (gone from the list): Locate ends, as on the device screen.
             DeviceRegistry.get(liveMac) ?: DeviceRegistry.get(mac) ?: run { stopLocate(); return }
@@ -251,6 +265,11 @@ object LiveRead {
             val mac = locating ?: return
             main.postDelayed(this, SAMPLE_MS)
             hotCold(mac)
+            // The antenna array: nothing to turn, the direction comes from every packet (a compass only names it).
+            arrayLocate?.let { a ->
+                if (a.tick(System.currentTimeMillis(), heading)) appContext?.let { AlertPlayer.vibrate(it, longArrayOf(0, 60, 90, 60)) }
+                return
+            }
             val h = heading ?: return
             val now = System.currentTimeMillis()
             val t0 = tickAt; val h0 = tickHeading ?: h
@@ -358,6 +377,7 @@ object LiveRead {
 
     /** The sweep's hint while locating: how to turn, then the locked direction. Null without a compass. Main thread. */
     fun sweepText(now: Long = System.currentTimeMillis()): String? {
+        arrayLocate?.let { return it.text(now) }
         val h = heading ?: return null
         val turned = "${sweep.covered(now) * 360 / Sweep.SECTORS}° of 360°"
         val l = held(now) ?: return when {

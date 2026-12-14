@@ -194,9 +194,9 @@ class Rtl8814auMonitor {
         val total = BulkRx.run("RTL8814AU", conn, ep, 24, 16384, { stop || UsbCtl.gone }, { b, n ->
             stats.transfer(n)
             stats.sample("$n bytes, first RX descriptor", b, 0, RXDESC_SIZE)
-            forEachFrame(b, n, onBad = { crc -> if (crc) stats.badChecksum++ else stats.malformed++ }) { s, e, rssi, pa, pb ->
+            forEachFrame4(b, n, onBad = { crc -> if (crc) stats.badChecksum++ else stats.malformed++ }) { s, e, rssi, pa, pb, pc, pd ->
                 stats.frame(rssi)
-                frames.frame(b, s, e, HOP[st.hopIdx], rssi, pathA = pa, pathB = pb)
+                frames.frame(b, s, e, HOP[st.hopIdx], rssi, pathA = pa, pathB = pb, pathC = pc, pathD = pd)
             }
         }) { now ->
             stats.maybeLog(now) {
@@ -265,6 +265,9 @@ class Rtl8814auMonitor {
         }
         private const val DWELL_MS = 125L
         private const val RXDESC_SIZE = 24
+        /** The jaguar PHY status is 32 bytes; paths C and D's {TRSW, gain} sit at 23 and 24 (8814A only). */
+        private const val PHY_STATUS_SIZE = 32
+        private const val PATH_C = 23
         private const val FCS_LEN = 4
 
         private const val OUT_VENDOR = 0x40; private const val IN_VENDOR = 0xC0; private const val VREQ = 0x05
@@ -277,7 +280,15 @@ class Rtl8814auMonitor {
          * about skipped ones (true: bad checksum).
          */
         internal fun forEachFrame(b: ByteArray, n: Int, onBad: (Boolean) -> Unit = {},
-                                  onFrame: (Int, Int, Int?, Int?, Int?) -> Unit) {
+                                  onFrame: (Int, Int, Int?, Int?, Int?) -> Unit) =
+            forEachFrame4(b, n, onBad) { s, e, rssi, pa, pb, _, _ -> onFrame(s, e, rssi, pa, pb) }
+
+        /**
+         * [forEachFrame] with all four antennas: for OFDM, paths C and D's power too (phydm's gain_trsw_cd, bytes 23
+         * and 24 of the jaguar PHY status, when the chip appended all 32 bytes of it).
+         */
+        internal fun forEachFrame4(b: ByteArray, n: Int, onBad: (Boolean) -> Unit = {},
+                                   onFrame: (Int, Int, Int?, Int?, Int?, Int?, Int?) -> Unit) {
             var off = 0
             while (off + RXDESC_SIZE <= n) {
                 val d0 = le32(b, off)
@@ -297,8 +308,11 @@ class Rtl8814auMonitor {
                         val phy = drv >= 8 && (d0 ushr 26) and 1 != 0
                         val rssi = if (phy) rtlRssi(b, off + RXDESC_SIZE, rate) else null
                         val ofdm = phy && rate > 3
+                        val cd = ofdm && drv >= PHY_STATUS_SIZE
                         onFrame(fs, fe, rssi, if (ofdm) Rtl8812auMonitor.pathPower(b, off + RXDESC_SIZE) else null,
-                            if (ofdm) Rtl8812auMonitor.pathPower(b, off + RXDESC_SIZE + 1) else null)
+                            if (ofdm) Rtl8812auMonitor.pathPower(b, off + RXDESC_SIZE + 1) else null,
+                            if (cd) Rtl8812auMonitor.pathPower(b, off + RXDESC_SIZE + PATH_C) else null,
+                            if (cd) Rtl8812auMonitor.pathPower(b, off + RXDESC_SIZE + PATH_C + 1) else null)
                     }
                 }
                 off += (RXDESC_SIZE + drv + shift + pkt + 7) and 7.inv()

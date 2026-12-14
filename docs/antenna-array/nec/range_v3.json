@@ -1,0 +1,16 @@
+{
+ "v2.6: 8 x 2-element 5 GHz ring (two sectors at +-22.5 deg)": {
+  "roof_dbi": 1.6,
+  "db_over_t3u_ahead": 8.1,
+  "mi_n2.0": 1.14,
+  "mi_n2.5": 0.95,
+  "mi_n3.0": 0.84
+ },
+ "v3: 8-element Yagi ahead / behind": {
+  "roof_dbi": 9.7,
+  "db_over_t3u_ahead": 16.2,
+  "mi_n2.0": 2.92,
+  "mi_n2.5": 2.01,
+  "mi_n3.0": 1.57
+ }
+}

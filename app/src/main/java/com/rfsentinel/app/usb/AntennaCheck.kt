@@ -79,8 +79,17 @@ object AntennaCheck {
         synchronized(this) { samples.clear() }
     }
 
+    /**
+     * Locate with an antenna array on the adapter's own antennas holds the located device's channel too (0: no);
+     * the check's own lock wins.
+     */
+    @Volatile var locateChannel = 0
+
     /** For a driver with a fixed channel list: the index of the channel to hold, -1 to hop as usual. */
-    fun lockIndex(hop: IntArray): Int = lockChannel.let { if (it == 0) -1 else hop.indexOf(it) }
+    fun lockIndex(hop: IntArray): Int = heldChannel.let { if (it == 0) -1 else hop.indexOf(it) }
+
+    /** The channel a driver should hold (the check's, else Locate's), 0 to hop as usual. */
+    val heldChannel: Int get() = lockChannel.takeIf { it != 0 } ?: locateChannel
 
     // ---- from the drivers (RX thread, via MonitorFrames) ----
 

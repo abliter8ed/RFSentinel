@@ -10,10 +10,15 @@ import com.rfsentinel.app.link.MeshProto
  * `help` and its passive `sniffbeacon` / `sniffprobe` sniffers; a FREE-WiLi 2 ([freeWili])
  * only gets its console's WiFi-menu keys and its access-point scan. An ESP32-C5 with the
  * V2X2MAP firmware streams on its own and is never sent anything that changes it ([pollV2x]).
- * A Meshtastic or MeshCore radio is asked for its node list and left listening ([probeMesh]).
+ * A Meshtastic or MeshCore radio is asked for its node list and left listening ([probeMesh]). A board running
+ * RF Sentinel's own RFS-DF sector firmware (one antenna of an antenna array) is told what to follow ([pollDf]).
  */
 /** V2X frames carry no signal strength (the board sends the frame only); its position is what counts. */
 private const val V2X_NOMINAL_RSSI = -70
+/** An RFS-DF sector board's line is never longer (a 32-byte network name, escaped). */
+private const val MAX_DF_LINE = 512
+/** Commands go to a sector board again this often, in case it restarted. */
+private const val DF_RESEND_MS = 15_000L
 
 class EspReader(
     private val port: SerialPort,
@@ -31,10 +36,12 @@ class EspReader(
         if (freeWili) { pollFreeWili(buf); return }
         onStatus("ESP32 · listening…")
         // 1. OUI-Spy prints on its own (banners, status, detections).
-        var heard = readFor(buf, 4_000) { OuiSpyReports.recognises(it) || it.contains(V2x.MAGIC) }
+        var heard = readFor(buf, 4_000) { OuiSpyReports.recognises(it) || it.contains(V2x.MAGIC) || DfSector.recognises(it) }
         if (stopped) return
         // An ESP32-C5 with the V2X2MAP firmware streams European V2X frames on its own.
         if (heard.contains(V2x.MAGIC)) { pollV2x(buf); return }
+        // A sector board of an antenna array says hello every second.
+        if (DfSector.recognises(heard)) { pollDf(buf, heard); return }
         // 2. Detector, PCAP and BLE-sniff modes answer a version request.
         if (!OuiSpyReports.recognises(heard)) {
             port.write("CMD:VERSION\n")
@@ -69,6 +76,70 @@ class EspReader(
         // 6. OUI-Spy - or a quiet board: Flock-You and Sky Spy say nothing until they find
         //    something, so keep listening rather than giving up on it.
         readOuiSpy(heard, buf)
+    }
+
+    /** The board's id when it runs the RFS-DF sector firmware (one antenna of an antenna array), else null. */
+    @Volatile var dfBoard: String? = null
+        private set
+
+    /**
+     * An RFS-DF sector board ([DfSector]): one antenna of the antenna array. Its packets of the device being located
+     * go to [com.rfsentinel.app.service.ArrayReadings] for Locate's direction; its per-device reports become ordinary
+     * sightings (the strongest board's each second). It is told what to follow whenever that changes, and again now
+     * and then in case it restarted.
+     */
+    private fun pollDf(buf: ByteArray, first: String) {
+        val array = com.rfsentinel.app.service.ArrayReadings
+        var sent = -1
+        var sentAt = 0L
+        var packets = 0L
+        var statusAt = 0L
+        val line = StringBuilder()
+        val batch = ArrayList<EspSighting>()
+        fun handle(s: String) {
+            val now = System.currentTimeMillis()
+            when (val l = DfSector.parse(s)) {
+                is DfSector.Hello -> {
+                    if (dfBoard != l.id) { dfBoard = l.id; sent = -1 }
+                    array.boardAlive(l.id, now)
+                }
+                is DfSector.Packet -> dfBoard?.let { id ->
+                    packets++
+                    array.board(id, l.mac, l.rssi, if (l.ble) com.rfsentinel.app.ui.ArrayPackets.Kind.ADVERT
+                        else com.rfsentinel.app.ui.ArrayPackets.Kind.FRAME, l.seq, l.boardMs, now)
+                }
+                is DfSector.Device -> dfBoard?.let { id ->
+                    array.boardAlive(id, now, l.sighting.rssi)
+                    // The device list judges distance by level: as heard without the amplifier, if there is one.
+                    val s = l.sighting.let { it.copy(rssi = array.withoutAmp(it.rssi)) }
+                    if (array.mergeAggregate(s.mac, s.rssi, now)) batch += s
+                }
+                null -> {}
+            }
+        }
+        fun feed(chunk: String) {
+            for (ch in chunk) when {
+                ch == '\n' -> { handle(line.toString()); line.setLength(0) }
+                ch != '\r' && line.length < MAX_DF_LINE -> line.append(ch)
+            }
+        }
+        feed(first)
+        while (!stopped) {
+            val t = array.target
+            val now = System.currentTimeMillis()
+            if (dfBoard != null && (t.version != sent || now - sentAt > DF_RESEND_MS)) {
+                for (c in DfSector.commands(t)) port.write(c + "\n")
+                sent = t.version; sentAt = now
+            }
+            dfBoard?.let { if (array.takeBlink(it)) port.write("BLINK\n") }
+            val n = port.read(buf, 100)
+            if (n > 0) feed(text.decode(buf, n))
+            if (batch.isNotEmpty()) { onSightings(batch.toList()); batch.clear() }
+            if (now - statusAt > 2_000L) {
+                statusAt = now
+                onStatus("Antenna array board ${dfBoard?.takeLast(4).orEmpty()} · live · $packets packets followed")
+            }
+        }
     }
 
     /** What a board that isn't a mesh radio said meanwhile: a quiet OUI-Spy's first detection can land here. */

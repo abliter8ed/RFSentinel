@@ -864,7 +864,10 @@ class SettingsActivity : AppCompatActivity() {
         Section("scanning", binding.headerScanning, binding.sectionScanning,
             "Bluetooth intensity: Battery saver misses short broadcasts.\n\n" +
                 "WiFi interval: Android allows about one WiFi scan per 30 s unless \"Wi-Fi scan throttling\" " +
-                "is turned off in Developer options; then down to 5 s works, at some battery cost.\n\n" +
+                "is turned off in Developer options; then down to 5 s works, or 0 for back to back: each scan starts as " +
+                "soon as the last one's results are in, every few seconds (a scan takes that long). It costs battery, and " +
+                "your own WiFi connection slows while it runs. The phone's WiFi only ever sees access points and hotspots, " +
+                "a scan at a time; an ESP32 board or a USB WiFi adapter listens nonstop and hears phones and cameras too.\n\n" +
                 "Background scanning: lets the scan keep running with the screen off.\n\n" +
                 "Remove from the list: how long an ordinary device stays in the list and radar once it stops being heard (default 30 s Bluetooth, 60 s WiFi). Flagged devices follow these too; favourite and following devices stay 3 minutes. " +
                 "Hide trusted devices: whitelisted devices are left out of the list and radar (they stay in the history). " +
@@ -1294,7 +1297,7 @@ class SettingsActivity : AppCompatActivity() {
         info(binding.hideTrustedSwitch, "Devices on your whitelist are left off the list and radar.")
         info(binding.wifiBandLabel, "The channels a USB WiFi adapter hops. Mostly 2.4 GHz spends about three quarters of the time on 2.4 GHz and still visits every 5 and 6 GHz channel once a round. 5 and 6 GHz only gives those channels more listening time (police in-car networks are usually on 5 GHz). Adapters that only do 2.4 GHz keep scanning 2.4 GHz.\n\nThe phone's own WiFi always shows every band. An adapter picks up a change when it next starts.")
         info(binding.scanModeLabel, "Maximum finds devices fastest and uses the most battery. Battery saver notices them later.")
-        info(binding.intervalLabel, "How often WiFi is scanned. Android allows an app 4 scans in 2 minutes unless WiFi scan throttling is turned off in Developer options.")
+        info(binding.intervalLabel, "How often WiFi is scanned. Android allows an app 4 scans in 2 minutes unless WiFi scan throttling is turned off in Developer options. With it off, 0 scans back to back: each scan as soon as the last one is in.")
         withUnit(binding.intervalInput, "s")
         info(binding.batteryButton, "Opens Android's battery settings: set RF Sentinel to Unrestricted so scanning keeps going with the screen off.")
         info(binding.carAutoSwitch, "Starts scanning when the phone connects to your car's Bluetooth or Android Auto, and stops when you leave.")
@@ -1323,7 +1326,11 @@ class SettingsActivity : AppCompatActivity() {
             "from behind, a rough direction at close range.\n\nPanel or Yagi: a directional antenna on a USB WiFi adapter or an " +
             "ESP32 board, with the phone fixed to it (upright behind it, back camera looking where it points, or flat on top, " +
             "top edge forward). The antenna hears best where it points, so the direction is sharper and reaches farther; " +
-            "turns from two or three spots cross on the radar and map.") }
+            "turns from two or three spots cross on the radar and map.\n\nAntenna array: nothing turns. Directional antennas " +
+            "fixed pointing different ways around one post (eight, every 45°; small PCB Yagis do), each on its own ESP32 " +
+            "board (RFS-DF sector firmware) or one antenna of a USB WiFi adapter with several. Each packet heard by two of " +
+            "them gives the direction at once, WiFi or Bluetooth, on foot or on a car's roof; Antenna array setup places " +
+            "and calibrates them.") }
         sweepRadioLabel?.let { info(it, "Whose readings Locate's sweep and beeps follow. Pick the radio wearing the directional " +
             "antenna: the phone's own Bluetooth and WiFi hear the device from every side and blur the direction. " +
             "Any radio: the newest reading from whichever heard it.") }
@@ -1459,11 +1466,23 @@ class SettingsActivity : AppCompatActivity() {
         val antennaGroup = choices(Prefs.SweepAntenna.entries.map { it.label }, Prefs.sweepAntenna(this).ordinal)
         val radioLabel = TextView(this, null, 0, R.style.SettingsLabel).apply { text = "Locate direction: whose readings" }
         val radioGroup = choices(Prefs.SweepRadio.entries.map { it.label }, Prefs.sweepRadio(this).ordinal)
+        // The antenna array has its own screen (its antennas live, calibration); whose readings is the array's.
+        val arraySetup = com.google.android.material.button.MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Antenna array setup"
+            setOnClickListener { startActivity(android.content.Intent(this@SettingsActivity, com.rfsentinel.app.ui.ArraySetupActivity::class.java)) }
+        }
+        fun arrayShown(i: Int) {
+            val array = Prefs.SweepAntenna.entries.getOrNull(i) == Prefs.SweepAntenna.ARRAY
+            arraySetup.shownIf(array); radioLabel.shownIf(!array); radioGroup.shownIf(!array)
+        }
+        antennaGroup.setOnCheckedChangeListener { g, _ -> arrayShown(g.checkedIndex) }
         var at = box.indexOfChild(binding.radarBeepSwitch)
         box.addView(antennaLabel, at++)
         box.addView(antennaGroup, at++, params())
+        box.addView(arraySetup, at++)
         box.addView(radioLabel, at++)
         box.addView(radioGroup, at, params())
+        arrayShown(antennaGroup.checkedIndex)
         sweepAntennaLabel = antennaLabel; sweepAntennaGroup = antennaGroup
         sweepRadioLabel = radioLabel; sweepRadioGroup = radioGroup
     }
@@ -3683,7 +3702,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.wifiThrottleText.text = if (throttled)
             "Android throttles WiFi scans: under 30 s is wasted unless you turn it off"
         else
-            "Scan throttling is off: down to 5 s works"
+            "Scan throttling is off: down to 5 s works, or 0 for back to back"
         binding.wifiThrottleButton.shownIf(throttled)
     }
 
@@ -3754,7 +3773,8 @@ class SettingsActivity : AppCompatActivity() {
         Prefs.setBlePassive(this, binding.blePassiveSwitch.isChecked)
         Prefs.setBleScreenOffAll(this, binding.bleScreenOffAllSwitch.isChecked)
         val intervalSec = binding.intervalInput.text.toString().toLongOrNull() ?: 30L
-        Prefs.setScanIntervalMs(this, intervalSec.coerceAtLeast(5) * 1000L)
+        // Under 5 s: back to back (0), each scan as soon as the last one is in.
+        Prefs.setScanIntervalMs(this, com.rfsentinel.app.service.WifiPacing.fromSeconds(intervalSec))
         Prefs.setAutoStartOnBoot(this, binding.bootSwitch.isChecked)
         Prefs.setCarAutoStart(this, binding.carAutoSwitch.isChecked)
         Prefs.setCarAutoRecord(this, binding.carRecordSwitch.isChecked)

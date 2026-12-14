@@ -633,8 +633,9 @@ class DeviceDetailActivity : AppCompatActivity() {
     private fun startLocate() {
         LiveRead.startLocate(this, mac)
         binding.locateButton.text = "Stop"
-        // With a compass: the chest sweep guide, for its direction. Without one only the beeps can lead you.
-        if (Compass(this).available) sweepGuide = SweepGuide(this).also { it.show() }
+        // With a compass: the chest sweep guide, for its direction (an antenna array needs none). Without one only
+        // the beeps can lead you.
+        if (Compass(this).available || LiveRead.arrayMode) sweepGuide = SweepGuide(this).also { it.show() }
         else Toast.makeText(this, "Walk around: " + (if (Prefs.locateFeedback(this) == Prefs.LocateFeedback.VIBRATION) "taps" else "beeps") +
             " speed up as the signal gets stronger", Toast.LENGTH_LONG).show()
     }

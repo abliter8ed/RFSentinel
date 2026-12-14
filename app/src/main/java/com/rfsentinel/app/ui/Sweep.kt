@@ -62,6 +62,13 @@ class Sweep(val pattern: Pattern = Pattern.BODY) {
             val PANEL = Pattern(15f, 65f)
             /** A WiFi Yagi (about 50 cm long): about 30° wide. */
             val YAGI = Pattern(16f, 30f)
+            /** A small patch or wide panel (6-8 dBi): about 90° wide, so four of them cover all round. */
+            val WIDE = Pattern(14f, 90f)
+            /**
+             * A small 2.4 GHz PCB Yagi (the "416" boards, sold as 10 dBi; PCB Yagis that size measure 6-8 dBi):
+             * about 75° wide standing up (elements vertical), a back about 12 dB down.
+             */
+            val PCB_YAGI = Pattern(12f, 75f)
         }
     }
 

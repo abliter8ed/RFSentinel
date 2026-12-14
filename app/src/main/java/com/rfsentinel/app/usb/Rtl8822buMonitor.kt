@@ -117,7 +117,7 @@ class Rtl8822buMonitor {
             st.digAt = now
         }
         // Antenna check: hold the reference's channel, then go back to hopping.
-        val lock = AntennaCheck.lockChannel.takeIf { it in HOP_24 || it in HOP_5 || it in HOP_DFS }
+        val lock = AntennaCheck.heldChannel.takeIf { it in HOP_24 || it in HOP_5 || it in HOP_DFS }
         if (lock != null && lock != st.parked) {
             st.parked = lock; st.checkParked = true
             chipIo(st) { chip.tune(lock) }

@@ -24,11 +24,12 @@ import kotlin.math.sin
 /**
  * The Locate guide for the chest sweep, in three steps: how to hold the phone (an animated demo), sweeping (a ring
  * that fills with the signal heard each way) and locked (an arrow to the device that turns as you turn). Locate goes
- * on when it is closed; the live read card and the radar keep the locked direction.
+ * on when it is closed; the live read card and the radar keep the locked direction. With an antenna array there is
+ * nothing to sweep: one live view of the array, each antenna by how strongly it hears the device, and the arrow.
  */
 class SweepGuide(private val activity: Activity) {
 
-    private enum class Step { HOW, SWEEP, LOCKED }
+    private enum class Step { HOW, SWEEP, LOCKED, ARRAY }
 
     private val main = Handler(Looper.getMainLooper())
     private val view = SweepView(activity)
@@ -70,10 +71,14 @@ class SweepGuide(private val activity: Activity) {
                         if (step == Step.HOW) { LiveRead.sweepAgain(); go(Step.SWEEP) } else d.dismiss()
                     }
                     d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                        if (step == Step.ARRAY) {
+                            activity.startActivity(android.content.Intent(activity, ArraySetupActivity::class.java))
+                            return@setOnClickListener
+                        }
                         LiveRead.sweepAgain()
                         if (step == Step.HOW) { ArSupport.open(activity); d.dismiss() } else go(Step.SWEEP)
                     }
-                    go(Step.HOW)
+                    go(if (LiveRead.arrayMode) Step.ARRAY else Step.HOW)
                 }
                 d.show()
             }
@@ -90,17 +95,17 @@ class SweepGuide(private val activity: Activity) {
             text = if (s == Step.HOW) "Start sweep" else "Done"
         }
         d.getButton(AlertDialog.BUTTON_NEGATIVE).text = if (s == Step.SWEEP) "Cancel" else "Not now"
-        d.getButton(AlertDialog.BUTTON_NEGATIVE).visibility = if (s == Step.LOCKED) View.GONE else View.VISIBLE
+        d.getButton(AlertDialog.BUTTON_NEGATIVE).visibility = if (s == Step.LOCKED || s == Step.ARRAY) View.GONE else View.VISIBLE
         d.getButton(AlertDialog.BUTTON_NEUTRAL).apply {
-            val extra = ArSupport.button(activity)
-            text = if (s == Step.HOW) extra.orEmpty() else "Sweep again"
-            visibility = if (s == Step.LOCKED || (s == Step.HOW && extra != null)) View.VISIBLE else View.GONE
+            val extra = if (s == Step.HOW) ArSupport.button(activity) else null
+            text = when (s) { Step.HOW -> extra.orEmpty(); Step.ARRAY -> "Array setup"; else -> "Sweep again" }
+            visibility = if (s == Step.LOCKED || s == Step.ARRAY || (s == Step.HOW && extra != null)) View.VISIBLE else View.GONE
         }
         main.removeCallbacks(update)
         update.run()
     }
 
-    /** The words under the picture, four times a second; moves on to Locked when the sweep locks. */
+    /** The words under the picture, four times a second (ten with the antenna array); moves on to Locked when the sweep locks. */
     private val update = object : Runnable {
         override fun run() {
             val st = LiveRead.sweepState() ?: run { dismiss(); return } // Locate ended
@@ -132,6 +137,7 @@ class SweepGuide(private val activity: Activity) {
                         "the ring fills with the signal heard each way, warmer = stronger" +
                         (st.estimate?.let { "\nSure so far: ${(it.confidence * 100).toInt()}%" } ?: "")
                 }
+                Step.ARRAY -> arrayText()
                 Step.LOCKED -> {
                     val l = st.locked ?: run { go(Step.SWEEP); return }
                     label.text = "3 · Locked"
@@ -142,7 +148,40 @@ class SweepGuide(private val activity: Activity) {
                 }
             }
             view.contentDescription = "${label.text}. ${title.text}"
-            main.postDelayed(this, 250L)
+            main.postDelayed(this, if (step == Step.ARRAY) 100L else 250L)
+        }
+    }
+
+    /** The antenna array's words: where the device is from the array's front, how many antennas hear it, how sure. */
+    private fun arrayText() {
+        val a = LiveRead.array() ?: return
+        val now = System.currentTimeMillis()
+        val l = a.layout
+        val alive = com.rfsentinel.app.service.ArrayReadings.alive(now)
+        val e = a.current(now)
+        label.text = "Antenna array · nothing turns"
+        title.text = when {
+            l == null -> "Set up the antenna array"
+            alive.none { it } -> "No antenna reporting"
+            e == null -> "Listening…"
+            else -> ArrayLocate.relative(a.shown ?: e.bearing)
+        }
+        detail.text = when {
+            l == null -> "Place at least two antennas (which way each points) under Array setup."
+            alive.none { it } -> "Plug in the array's ESP32 boards (a powered USB hub) or the USB WiFi adapter, and keep the scan on."
+            else -> buildString {
+                append("${alive.count { it }} of ${l.size} antennas reporting")
+                if (e != null) {
+                    append(" · ${e.heardBy} hear it\n")
+                    val best = e.levels.indices.filter { e.levels[it] != null }.maxByOrNull { e.levels[it]!! }
+                    if (best != null) append("${e.levels[best]!!.toInt()} dBm on the ${ArrayLocate.position(l.azimuths[best]).lowercase()} antenna · ")
+                    append("${(e.confidence * 100).toInt()}% sure, about ±${e.spreadDeg.toInt()}°")
+                    val f = a.facing
+                    append(if (f != null) "\n${Sweep.compassPoint(HeadingFusion.norm(f + (a.shown ?: e.bearing)))} of you · on the radar too"
+                        else "\nFrom the array's front (Array setup: which way it faces)")
+                } else append("\nThe arrow comes once two antennas hear it, or one does and the rest stay quiet")
+                if (!a.calibrated) append("\nNot calibrated (Array setup > Calibrate)")
+            }
         }
     }
 
@@ -168,7 +207,8 @@ class SweepGuide(private val activity: Activity) {
             when (step) {
                 0 -> drawDemo(canvas, cx, cy, r)
                 1 -> drawRing(canvas, cx, cy, r)
-                else -> drawArrow(canvas, cx, cy, r)
+                2 -> drawArrow(canvas, cx, cy, r)
+                else -> drawArray(canvas, cx, cy, r)
             }
             if (isShown) postInvalidateOnAnimation()
         }
@@ -229,6 +269,62 @@ class SweepGuide(private val activity: Activity) {
             canvas.drawText("${st.covered * 360 / Sweep.SECTORS}°", cx, cy - 2 * d, text)
             text.textSize = 11 * d
             canvas.drawText("of 360°", cx, cy + 14 * d, text)
+        }
+
+        /**
+         * The antenna array from above, its front up: each antenna where it points, warmer the stronger it hears the
+         * device (dim: not reporting), the arrow to the device with how far off it may be, and N when the way the
+         * array faces is known.
+         */
+        private fun drawArray(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+            val a = LiveRead.array() ?: return
+            val now = System.currentTimeMillis()
+            val alive = com.rfsentinel.app.service.ArrayReadings.alive(now)
+            val e = a.current(now)
+            val az = a.layout?.azimuths ?: FloatArray(0)
+            val toward = e?.let { a.shown ?: it.bearing }
+            line.strokeCap = Paint.Cap.ROUND
+            line.color = alpha(scope, 0x66); line.strokeWidth = 2 * d
+            canvas.drawCircle(cx, cy, r, line)
+            if (e != null && toward != null) {
+                val spread = e.spreadDeg.coerceIn(4f, 90f)
+                fill.color = alpha(you, 0x30)
+                arc.set(cx - r, cy - r, cx + r, cy + r)
+                canvas.drawArc(arc, toward - 90f - spread, 2 * spread, true, fill)
+            }
+            val w = 14 * d
+            val rr = r - w / 2
+            arc.set(cx - rr, cy - rr, cx + rr, cy + rr)
+            line.strokeCap = Paint.Cap.BUTT; line.strokeWidth = w
+            val wide = min(40f, 300f / az.size.coerceAtLeast(1))
+            for (i in az.indices) {
+                val level = e?.levels?.getOrNull(i)
+                line.color = when {
+                    !alive.getOrElse(i) { false } -> alpha(scope, 0x22)
+                    level != null -> VisualMode.heat(VisualMode.dbmLevel(level.toInt()))
+                    else -> alpha(scope, 0x66)
+                }
+                canvas.drawArc(arc, az[i] - 90f - wide / 2, wide, false, line)
+            }
+            line.strokeCap = Paint.Cap.ROUND
+            text.textSize = 11 * d
+            canvas.drawText("FRONT", cx, cy - r - 2 * d, text)
+            a.facing?.let { f ->
+                val n = Math.toRadians(-f - 90.0)
+                canvas.drawText("N", cx + (r - 28 * d) * cos(n).toFloat(), cy + (r - 28 * d) * sin(n).toFloat() + 4 * d, text)
+            }
+            if (toward != null) {
+                canvas.save()
+                canvas.rotate(toward, cx, cy)
+                line.color = you; line.strokeWidth = 6 * d
+                canvas.drawLine(cx, cy, cx, cy - r * 0.6f, line)
+                path.reset()
+                path.moveTo(cx - 12 * d, cy - r * 0.46f); path.lineTo(cx, cy - r * 0.64f); path.lineTo(cx + 12 * d, cy - r * 0.46f)
+                canvas.drawPath(path, line)
+                canvas.restore()
+            }
+            fill.color = accent
+            canvas.drawCircle(cx, cy, 7 * d, fill)
         }
 
         /** The way you face is up: the arrow points to the device and turns as you turn, N with it. */

@@ -18,6 +18,7 @@ object Prefs {
 
     // Android allows ~4 WiFi scans per 2 minutes per app; polling faster than
     // ~30s just gets throttled (visible as "Scan request ... throttled" in logcat).
+    // 0: back to back once throttling is off in Developer options (WifiPacing).
     fun scanIntervalMs(context: Context): Long =
         sp(context).getLong("scan_interval_ms", 30_000L)
 
@@ -115,7 +116,10 @@ object Prefs {
      * What Locate's direction sweep turns: you with the phone on your chest (your body shades the signal from
      * behind), or a directional antenna with the phone fixed to it (the antenna hears best where it points).
      */
-    enum class SweepAntenna(val label: String) { BODY("Phone on your chest"), PANEL("Panel antenna (about 65°)"), YAGI("Yagi antenna (about 30°)") }
+    enum class SweepAntenna(val label: String) {
+        BODY("Phone on your chest"), PANEL("Panel antenna (about 65°)"), YAGI("Yagi antenna (about 30°)"),
+        ARRAY("Antenna array: nothing turns")
+    }
     fun sweepAntenna(context: Context): SweepAntenna =
         runCatching { SweepAntenna.valueOf(sp(context).getString("sweep_antenna", null)!!) }.getOrDefault(SweepAntenna.BODY)
     fun setSweepAntenna(context: Context, v: SweepAntenna) = sp(context).edit { putString("sweep_antenna", v.name) }
@@ -131,6 +135,60 @@ object Prefs {
     fun sweepRadio(context: Context): SweepRadio =
         runCatching { SweepRadio.valueOf(sp(context).getString("sweep_radio", null)!!) }.getOrDefault(SweepRadio.ANY)
     fun setSweepRadio(context: Context, v: SweepRadio) = sp(context).edit { putString("sweep_radio", v.name) }
+
+    /**
+     * Locate's antenna array: directional antennas fixed pointing different ways, each on its own ESP32 board or
+     * one antenna (chain) of the USB WiFi adapter. Each antenna's key and where it points (degrees clockwise from
+     * the array's front), in order.
+     */
+    fun arrayAntennas(context: Context): List<Pair<String, Float>> =
+        sp(context).getString("array_antennas", null).orEmpty().split(';').mapNotNull { e ->
+            val k = e.substringBeforeLast('=', ""); val v = e.substringAfterLast('=', "").toFloatOrNull()
+            if (k.isEmpty() || v == null) null else k to ((v % 360f) + 360f) % 360f
+        }
+    fun setArrayAntennas(context: Context, list: List<Pair<String, Float>>) =
+        sp(context).edit { putString("array_antennas", list.joinToString(";") { (k, v) -> "$k=$v" }) }
+
+    /** The dB each antenna's readings get added (its calibration), by key. */
+    fun arrayOffsets(context: Context): Map<String, Float> =
+        sp(context).getString("array_offsets", null).orEmpty().split(';').mapNotNull { e ->
+            val k = e.substringBeforeLast('=', ""); val v = e.substringAfterLast('=', "").toFloatOrNull()
+            if (k.isEmpty() || v == null) null else k to v.coerceIn(-20f, 20f)
+        }.toMap()
+    fun setArrayOffsets(context: Context, offsets: Map<String, Float>) =
+        sp(context).edit { putString("array_offsets", offsets.entries.joinToString(";") { "${it.key}=${it.value}" }) }
+
+    /** The array's antennas: how wide each one's beam is. */
+    enum class ArrayBeam(val label: String) {
+        PCB_YAGI("Small PCB Yagi, standing up (about 75°)"), WIDE("Patch or wide panel (about 90°)"),
+        PANEL("Panel (about 65°)"), YAGI("Long Yagi (about 30°)")
+    }
+    fun arrayBeam(context: Context): ArrayBeam =
+        runCatching { ArrayBeam.valueOf(sp(context).getString("array_beam", null)!!) }.getOrDefault(ArrayBeam.PCB_YAGI)
+    fun setArrayBeam(context: Context, v: ArrayBeam) = sp(context).edit { putString("array_beam", v.name) }
+
+    /**
+     * An amplifier (LNA) between each antenna and its board. Every reading then arrives [gainDb] stronger: taken
+     * back off for distances and the device list, and the floor the direction finder trusts moves up with it.
+     */
+    enum class ArrayAmp(val label: String, val gainDb: Float) {
+        NONE("None", 0f),
+        ONE("One LNA per antenna (SPF5189Z or PGA-103: about +10 dB at 2.4 GHz)", 10f),
+        TWO("Two LNAs in a row (about +19 dB)", 19f)
+    }
+    fun arrayAmp(context: Context): ArrayAmp =
+        runCatching { ArrayAmp.valueOf(sp(context).getString("array_amp", null)!!) }.getOrDefault(ArrayAmp.NONE)
+    fun setArrayAmp(context: Context, v: ArrayAmp) = sp(context).edit { putString("array_amp", v.name) }
+
+    /** How the app knows which way the array's front faces, for compass directions and the radar. */
+    enum class ArrayFront(val label: String) {
+        PHONE("The phone is fixed to the array (flat, top edge to the front; or upright, back camera to the front)"),
+        VEHICLE("On a car, front to the car's front (the GPS course while driving)"),
+        NONE("Not known: directions relative to the array's front")
+    }
+    fun arrayFront(context: Context): ArrayFront =
+        runCatching { ArrayFront.valueOf(sp(context).getString("array_front", null)!!) }.getOrDefault(ArrayFront.PHONE)
+    fun setArrayFront(context: Context, v: ArrayFront) = sp(context).edit { putString("array_front", v.name) }
 
     fun vibrateEnabled(context: Context): Boolean = bool(context, "vibrate_enabled", true)
     fun setVibrateEnabled(context: Context, value: Boolean) = setBool(context, "vibrate_enabled", value)

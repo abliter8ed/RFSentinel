@@ -8,6 +8,7 @@ import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.channels.Channel
 
 /**
  * Passive WiFi access-point scanner. NOTE: android.net.wifi.WifiManager
@@ -31,9 +32,12 @@ class WifiScanEngine(
     /** Scan requests Android refused in a row (its limit of about 4 per 2 minutes, or WiFi scanning off). */
     @Volatile var refused = 0
         private set
+    /** A scan just finished, ours or another app's (true: with new results): back-to-back scanning asks for the next. */
+    val scanDone = Channel<Boolean>(Channel.CONFLATED)
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
+            scanDone.trySend(intent?.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false) == true)
             // Even when OUR request was throttled (EXTRA_RESULTS_UPDATED = false) the
             // cached results may come from another app's fresh scan, so use them - but
             // only entries actually heard recently. The cache also holds access points
@@ -78,15 +82,18 @@ class WifiScanEngine(
     /**
      * Android throttles startScan() to a handful of calls per app per ~2 minutes
      * outside a small allowance (varies by OEM/API level). A foreground service
-     * with a visible notification improves - but doesn't eliminate - this.
+     * with a visible notification improves - but doesn't eliminate - this. False when Android refused.
      */
-    fun requestScan() {
+    fun requestScan(): Boolean {
+        var asked = false
         try {
             @Suppress("DEPRECATION") // no replacement API; still the only way to request a scan
-            if (wifiManager.startScan()) refused = 0 else refused++
+            asked = wifiManager.startScan()
+            if (asked) refused = 0 else refused++
             com.rfsentinel.app.util.HwLogs.phone.logStatus("WiFi", if (refused >= 3) "WiFi: Android is refusing scan requests (its limit, or WiFi scanning is off)" else "WiFi: scanning")
         } catch (e: Exception) {
             // Throttled or disabled - safe to ignore, next cycle will retry.
         }
+        return asked
     }
 }

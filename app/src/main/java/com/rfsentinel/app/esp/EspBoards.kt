@@ -102,7 +102,15 @@ object EspBoards {
             if (port == null) { runCatching { conn.close() }; setStatus("ESP32: couldn't open its USB serial port"); continue }
             com.rfsentinel.app.util.HwLogs.esp.log("ESP32 %04x:%04x: serial port open (${SerialPort.chipOf(d.vendorId, d.productId) ?: "generic"})".format(d.vendorId, d.productId))
             val freeWili = SerialPort.chipOf(d.vendorId, d.productId) == SerialPort.Chip.FREEWILI
-            val reader = EspReader(port, ::setStatus, freeWili) { list -> onSightings?.invoke(list) }
+            // Any board can be one antenna of an antenna array by its per-device reports; the RFS-DF sector
+            // firmware reports every packet itself, under the id it says hello with.
+            val key = boardKey(d)
+            var self: EspReader? = null
+            val reader = EspReader(port, ::setStatus, freeWili) { list ->
+                if (self?.dfBoard == null) com.rfsentinel.app.service.ArrayReadings.reports(key, list, System.currentTimeMillis())
+                onSightings?.invoke(list)
+            }
+            self = reader
             val t = Thread({
                 runCatching { reader.run() }.onFailure { com.rfsentinel.app.util.HwLogs.esp.log("ESP32 stopped: ${com.rfsentinel.app.util.HwLog.describe(it)}") }
                 runCatching { port.close() }
@@ -112,6 +120,11 @@ object EspBoards {
             t.start()
         }
     }
+
+    /** A board's lasting name for the antenna array: its USB serial number (an ESP32's MAC), else where it's plugged in. */
+    private fun boardKey(d: UsbDevice): String =
+        runCatching { d.serialNumber }.getOrNull()?.filter { it.isLetterOrDigit() }?.uppercase()?.takeIf { it.length >= 6 }
+            ?: d.deviceName.filter { it.isLetterOrDigit() }.uppercase()
 
     @Synchronized
     private fun stopBoard(name: String) {

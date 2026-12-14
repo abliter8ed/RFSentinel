@@ -1,0 +1,92 @@
+{
+ "v3: 8-el Yagis in the pod, 1 C5 each": {
+  "gain_dbi": 9.7,
+  "db_over_t3u": 16.2,
+  "db_over_v3": 0.0,
+  "miles": {
+   "n2.0": 2.9,
+   "n2.5": 2.0,
+   "n3.0": 1.6
+  },
+  "x_v3": {
+   "n2.0": 1.0,
+   "n2.5": 1.0,
+   "n3.0": 1.0
+  }
+ },
+ "12-el dipole Yagis, today's 4.8 cm shell, 4 C5s each": {
+  "gain_dbi": 13.2,
+  "db_over_t3u": 21.0,
+  "db_over_v3": 4.8,
+  "miles": {
+   "n2.0": 5.0,
+   "n2.5": 3.1,
+   "n3.0": 2.3
+  },
+  "x_v3": {
+   "n2.0": 1.74,
+   "n2.5": 1.56,
+   "n3.0": 1.45
+  }
+ },
+ "12-el dipole Yagis, 6.5 cm pod, 4 C5s each": {
+  "gain_dbi": 14.2,
+  "db_over_t3u": 22.0,
+  "db_over_v3": 5.8,
+  "miles": {
+   "n2.0": 5.7,
+   "n2.5": 3.4,
+   "n3.0": 2.4
+  },
+  "x_v3": {
+   "n2.0": 1.95,
+   "n2.5": 1.71,
+   "n3.0": 1.56
+  }
+ },
+ "Rails: 24-el Yagis in fins on top, 4 C5s each": {
+  "gain_dbi": 16.7,
+  "db_over_t3u": 24.5,
+  "db_over_v3": 8.3,
+  "miles": {
+   "n2.0": 7.6,
+   "n2.5": 4.3,
+   "n3.0": 3.0
+  },
+  "x_v3": {
+   "n2.0": 2.6,
+   "n2.5": 2.15,
+   "n3.0": 1.89
+  }
+ },
+ "Rails + 1.1 dB NF LNA": {
+  "gain_dbi": 16.7,
+  "db_over_t3u": 25.8,
+  "db_over_v3": 9.6,
+  "miles": {
+   "n2.0": 8.8,
+   "n2.5": 4.8,
+   "n3.0": 3.3
+  },
+  "x_v3": {
+   "n2.0": 3.02,
+   "n2.5": 2.42,
+   "n3.0": 2.09
+  }
+ },
+ "Roof-edge 0.93 m Yagis, 4 C5s each": {
+  "gain_dbi": 20.1,
+  "db_over_t3u": 27.9,
+  "db_over_v3": 11.7,
+  "miles": {
+   "n2.0": 11.2,
+   "n2.5": 5.9,
+   "n3.0": 3.8
+  },
+  "x_v3": {
+   "n2.0": 3.85,
+   "n2.5": 2.94,
+   "n3.0": 2.45
+  }
+ }
+}

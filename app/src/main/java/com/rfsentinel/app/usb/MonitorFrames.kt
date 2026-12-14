@@ -69,7 +69,7 @@ class MonitorFrames {
      * frame carried no usable signal report: the device keeps its last reading.
      */
     fun frame(b: ByteArray, d: Int, end: Int, channel: Int, rssi: Int?, now: Long = System.currentTimeMillis(),
-              pathA: Int? = null, pathB: Int? = null) {
+              pathA: Int? = null, pathB: Int? = null, pathC: Int? = null, pathD: Int? = null) {
         frameCount.incrementAndGet()
         PcapRecorder.frame(b, d, end, channel, rssi, now)
         val c = chs.getOrPut(channel) { Ch() }
@@ -83,6 +83,9 @@ class MonitorFrames {
         val a1 = d + 4; val a2 = d + 10; val a3 = d + 16
         val check = AntennaCheck.listening
         if (check) AntennaCheck.frame(b, a2, rssi, pathA, pathB, now)
+        // Each antenna's power of the same frame: the antenna array's chains (Locate's direction without turning).
+        if (pathA != null || pathB != null || pathC != null || pathD != null)
+            com.rfsentinel.app.service.ArrayReadings.chains(b, a2, now, pathA, pathB, pathC, pathD)
         // [sent]: the device transmitted this frame, so its signal is this device's (not so for the receiver of a router's frame).
         fun touch(at: Int, ap: Boolean, ch: Int = channel, sent: Boolean = true): Sighting? {
             if (!isReal(b, at)) return null

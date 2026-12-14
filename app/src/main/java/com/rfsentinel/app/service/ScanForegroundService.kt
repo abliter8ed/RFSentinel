@@ -60,6 +60,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -497,6 +498,7 @@ class ScanForegroundService : Service() {
             if (nanRemoteId == null) nanRemoteId = NanRemoteId(this) { a -> pipeline.post { processPhone(a) } }.also { it.start() }
         } else { nanRemoteId?.stop(); nanRemoteId = null }
         // ESP32 boards on USB (OUI-Spy / GhostESP / Marauder): their reports join the same pipeline.
+        ArrayReadings.ampDb = Prefs.arrayAmp(this).gainDb
         com.rfsentinel.app.esp.EspBoards.start(this) { list -> pipeline.post { list.forEach(::processEsp) } }
         // A USB WiFi adapter in monitor mode (e.g. AWUS036ACS): access points and client devices.
         com.rfsentinel.app.usb.UsbWifi.start(this) { list -> pipeline.post { list.forEach(::processUsbWifi) } }
@@ -737,14 +739,25 @@ class ScanForegroundService : Service() {
         wifiEngine.start()
         wifiPollJob?.cancel()
         wifiPollJob = serviceScope.launch {
+            // How long a scan takes on this phone, smoothed: back to back, the radar line turns once per scan.
+            var sweepMs = WifiPacing.SWEEP_GUESS_MS
             while (isActive) {
                 holdAwake()
                 val interval = Prefs.scanIntervalMs(this@ScanForegroundService)
-                com.rfsentinel.app.ui.LiveWindow.wifiScanMs = interval
+                val backToBack = WifiPacing.backToBack(interval, Prefs.wifiScanThrottled(this@ScanForegroundService))
+                val at = System.currentTimeMillis()
+                com.rfsentinel.app.ui.LiveWindow.wifiScanMs = if (backToBack) sweepMs else WifiPacing.waitMs(interval)
                 com.rfsentinel.app.ui.LiveWindow.usbQuickClear = Prefs.usbQuickClear(this@ScanForegroundService)
-                com.rfsentinel.app.ui.LiveWindow.wifiScanAt = System.currentTimeMillis()
-                wifiEngine.requestScan()
-                delay(interval)
+                com.rfsentinel.app.ui.LiveWindow.wifiScanAt = at
+                wifiEngine.scanDone.tryReceive() // a scan that ended before this request
+                val asked = wifiEngine.requestScan()
+                if (!backToBack) { delay(WifiPacing.waitMs(interval)); continue }
+                // Back to back: the next scan as soon as this one's results are in.
+                val fresh = if (asked) withTimeoutOrNull(WifiPacing.SWEEP_TIMEOUT_MS) { wifiEngine.scanDone.receive() } else null
+                if (fresh == true) {
+                    sweepMs = WifiPacing.sweep(sweepMs, System.currentTimeMillis() - at)
+                    delay(WifiPacing.GAP_MS)
+                } else delay(WifiPacing.retryMs(wifiEngine.refused))
             }
         }
     }
