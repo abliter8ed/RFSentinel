@@ -1292,7 +1292,7 @@ class SettingsActivity : AppCompatActivity() {
             "on one line, for the most rows.\n\nAlerts keep their colour and flash at every size.")
         info(binding.bannerLabel, "A picture across the header of the styled themes (a logo or artwork you own). Your custom themes have their own banner, set in the theme maker.")
         info(binding.hideTrustedSwitch, "Devices on your whitelist are left off the list and radar.")
-        info(binding.wifiBandLabel, "The channels a USB WiFi adapter hops. Mostly 2.4 GHz spends about three quarters of the time on 2.4 GHz and still visits every 5 and 6 GHz channel once a round. 5 and 6 GHz only gives those channels more listening time (police in-car networks are usually on 5 GHz). Adapters that only do 2.4 GHz keep scanning 2.4 GHz.\n\nThe phone's own WiFi always shows every band. An adapter picks up a change when it next starts.")
+        info(binding.wifiBandLabel, "The channels a USB WiFi adapter hops. Mostly 2.4 GHz spends about three quarters of the time on 2.4 GHz and still visits every 5 and 6 GHz channel once a round. 5 and 6 GHz only gives those channels more listening time (police in-car networks are usually on 5 GHz). Police channels first (RTL8812BU / 8822BU adapters such as the Archer T3U) still visits every channel, but gives 5 GHz 149-165, where Sierra AirLink and Axon units in vehicles sit, about 60 % of the time: 149 every ~0.6 s, the others within ~1.3 s, and 2.4 GHz 1, 6 and 11 every ~2.5 s; other adapters treat it as All bands. Adapters that only do 2.4 GHz keep scanning 2.4 GHz.\n\nThe phone's own WiFi always shows every band. An adapter picks up a change when it next starts.")
         info(binding.scanModeLabel, "Maximum finds devices fastest and uses the most battery. Battery saver notices them later.")
         info(binding.intervalLabel, "How often WiFi is scanned. Android allows an app 4 scans in 2 minutes unless WiFi scan throttling is turned off in Developer options.")
         withUnit(binding.intervalInput, "s")
@@ -1321,6 +1321,10 @@ class SettingsActivity : AppCompatActivity() {
             "faster, longer and stronger as the signal gets stronger, so you can hunt with the sound off.") }
         info(binding.radarBeepSwitch, "After an alert, ticks like a Geiger counter while the flagged device is heard: slow when it's far, fast when it's close.")
         info(binding.usbQuickClearSwitch, "A USB WiFi adapter goes through every channel in seconds. When a sweep no longer hears a device, its alert and beeps end right away instead of after the next phone scan.")
+        info(binding.usbLockOnSwitch, "When the USB WiFi adapter hears a police-type access point (Axon, Sierra AirLink, a possible police vehicle), " +
+            "it holds that channel and reads it about ten times a second, with a quick look at the other channels every second or so. " +
+            "The live read card then says LOCKED ON with the signal's slope: closer, farther, or past it. Ends when it goes quiet for 8 s, " +
+            "after 3 minutes (1 minute's rest), or with the card's \u2715.")
         info(binding.detectorSoundSwitch, "Alerts use radar-detector tones (Ka, K and X) and say \"GPS connected\" when the first GPS fix comes in.")
         info(binding.gpsVoiceSwitch, "With the radar-detector sound: says \"GPS connected\" when the GPS locks, and again when it comes back after losing the fix.")
         info(binding.dedupeLabel, "The same device won't alert again until this many minutes have passed.")
@@ -3373,6 +3377,12 @@ class SettingsActivity : AppCompatActivity() {
         binding.radarBeepSwitch.isChecked = Prefs.radarBeep(this)
         addLocateFeedback()
         binding.usbQuickClearSwitch.isChecked = Prefs.usbQuickClear(this)
+        binding.usbLockOnSwitch.isChecked = Prefs.usbLockOn(this)
+        binding.usbLockOnSwitch.setOnCheckedChangeListener { _, on ->
+            Prefs.setUsbLockOn(this, on)
+            com.rfsentinel.app.usb.LockOn.enabled = on // live, also while scanning
+            if (!on) com.rfsentinel.app.usb.LockOn.release("switched off")
+        }
         binding.detectorSoundSwitch.isChecked = Prefs.detectorSound(this)
         binding.startupSweepSwitch.isChecked = Prefs.startupSweep(this)
         binding.gpsVoiceSwitch.isChecked = Prefs.gpsVoice(this)

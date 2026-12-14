@@ -95,6 +95,8 @@ class MonitorFrames {
                 s.rssi = rssi; s.rssiAt = now; s.measured = true
             }
             s.channel = ch; s.lastSeen = now
+            // Lock-on: every reading of the followed access point, as it comes ([LockOn]).
+            if (rssi != null && m == LockOn.mac) LockOn.sample(rssi, now)
             s.winHits++
             if (rssi != null) { s.winMeasured++; s.winSum += rssi; if (rssi > s.winMax) s.winMax = rssi }
             if (sent && (pathA != null || pathB != null)) {
@@ -230,17 +232,29 @@ class MonitorFrames {
     }
 
     /** Access points and client devices heard within [windowMs]. */
-    fun live(now: Long, windowMs: Long): Pair<Int, Int> {
+    fun live(now: Long, windowMs: Long): Pair<Int, Int> = live(now) { windowMs }
+
+    /** Access points and client devices heard within [windowFor] their channel. */
+    fun live(now: Long, windowFor: (Int) -> Long): Pair<Int, Int> {
         var aps = 0; var clients = 0
-        for (s in sightings.values) if (now - s.lastSeen < windowMs) { if (s.isAp) aps++ else clients++ }
+        for (s in sightings.values) if (now - s.lastSeen < windowFor(s.channel)) { if (s.isAp) aps++ else clients++ }
         return aps to clients
     }
 
+    /** The adapter log's number for [mac] (as the driver writes it), 0 if unknown. */
+    fun idOf(mac: String): Int = sightings[mac]?.id ?: 0
+
     /** Everything heard within [freshMs], for the app; forgets what hasn't been heard for [pruneMs]. */
-    fun drain(now: Long, freshMs: Long, pruneMs: Long = PRUNE_MS): List<MonitorSighting> {
+    fun drain(now: Long, freshMs: Long, pruneMs: Long = PRUNE_MS): List<MonitorSighting> = drain(now, { freshMs }, pruneMs)
+
+    /**
+     * Everything heard within [freshFor] its channel (a channel the hop plan visits less often stays fresh longer),
+     * for the app; forgets what hasn't been heard for [pruneMs].
+     */
+    fun drain(now: Long, freshFor: (Int) -> Long, pruneMs: Long = PRUNE_MS): List<MonitorSighting> {
         // A client only ever named as the receiver of a router's frames was never heard itself: it waits for its
         // first own frame instead of showing at a made-up level.
-        val batch = sightings.values.filter { now - it.lastSeen < freshMs && (it.isAp || it.heard) }.map { s ->
+        val batch = sightings.values.filter { now - it.lastSeen < freshFor(it.channel) && (it.isAp || it.heard) }.map { s ->
             MonitorSighting(
                 mac = s.mac,
                 ssid = s.ssid,
@@ -269,10 +283,12 @@ class MonitorFrames {
         return batch
     }
 
-    fun emit(freshMs: Long, onFrame: (List<MonitorSighting>) -> Unit) {
+    fun emit(freshMs: Long, onFrame: (List<MonitorSighting>) -> Unit) = emit({ freshMs }, onFrame)
+
+    fun emit(freshFor: (Int) -> Long, onFrame: (List<MonitorSighting>) -> Unit) {
         val now = System.currentTimeMillis()
         diagnose(now)
-        val batch = drain(now, freshMs)
+        val batch = drain(now, freshFor)
         if (batch.isNotEmpty()) onFrame(batch)
     }
 

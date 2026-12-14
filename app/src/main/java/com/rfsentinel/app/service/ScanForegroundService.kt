@@ -70,6 +70,12 @@ import java.util.concurrent.ConcurrentHashMap
 class ScanForegroundService : Service() {
 
     companion object {
+        /** Lock-on: Axon, AirLink, possible police vehicles (as against the routers shops and buses have too). */
+        private val LOCK_STRONG = Regex("AirLink|possible police|Police network|PoliceUnit", RegexOption.IGNORE_CASE)
+        /** Lock-on: up longer than this (hours, from its beacon clock) is taken as fixed. */
+        private const val LOCK_MAX_UP_H = 48L
+        private const val LOCK_MAX_UP_H_WEAK = 24L
+
         /** Radar beeps: start after the alert's own beeps, last up to 2 min, only while the device is being heard ([radarHeard]). */
         private const val RADAR_QUIET_MS = 2_500L
         private const val OWNER_CHECK_MS = 30_000L
@@ -1039,6 +1045,30 @@ class ScanForegroundService : Service() {
         if (sharing()) linkOutbox?.add(LinkCodec.Sighting(LinkCodec.KIND_USB, a, hits = listOfNotNull(placeHit(mac, now)),
             probed = m.probedSsids, fingerprint = m.fingerprint, hidden = m.hiddenNetwork))
         process(a, null)
+        lockOnCheck(mac, m, a, now)
+    }
+
+    /**
+     * Lock-on ([com.rfsentinel.app.usb.LockOn]): a police-type access point the USB adapter hears makes its channel
+     * "hot" (one more visit a hop cycle for a while) and, unless it looks fixed, the driver holds that channel and
+     * reads it about ten times a second. Vehicle gear restarts with the car, so one up for days is a fixed site.
+     */
+    private fun lockOnCheck(mac: String, m: com.rfsentinel.app.usb.MonitorSighting, a: Advert, now: Long) {
+        if (!m.isAccessPoint || m.frequencyMhz >= 5900) return
+        val hits = classified[mac]?.hits ?: return
+        val best = hits.firstOrNull { (it.category == Category.BODY_CAM || it.category == Category.PUBLIC_SAFETY) && !it.listOnly } ?: return
+        if (WhitelistCache.contains(mac)) return
+        val ch = DeviceIntel.channelOf(m.frequencyMhz).takeIf { it > 0 } ?: return
+        val strong = best.category == Category.BODY_CAM || LOCK_STRONG.containsMatchIn(best.label)
+        val upH = m.upSince?.let { (now - it) / 3_600_000L }
+        if (upH != null && upH > if (strong) LOCK_MAX_UP_H else LOCK_MAX_UP_H_WEAK) return
+        if (!strong && upH == null) return
+        val from = lastLocation
+        if (com.rfsentinel.app.detect.FixedRouter.quiet(mac, hits, a.name, a.wifi?.capabilities, from?.latitude, from?.longitude)) return
+        com.rfsentinel.app.usb.HopPlan.markHot(ch, now)
+        val before = com.rfsentinel.app.usb.LockOn.target
+        if (com.rfsentinel.app.usb.LockOn.offer(mac, ch, best.label, if (strong) 2 else 1, now) &&
+            com.rfsentinel.app.usb.LockOn.target !== before) com.rfsentinel.app.ui.LiveRead.lockOn(this)
     }
 
     /** A USB Bluetooth adapter's advertising report: the same as one the phone's Bluetooth heard, badged USB BT. */
@@ -2609,6 +2639,7 @@ class ScanForegroundService : Service() {
         // Take the final history first, while the extra info its saved pages show (USB probes...) is still here.
         val history = runCatching { takeHistory(final = true) }.onFailure { Log.w(TAG, "History take failed", it) }.getOrNull()
         com.rfsentinel.app.ui.LiveRead.reset()
+        com.rfsentinel.app.usb.LockOn.reset()
         com.rfsentinel.app.usb.DeauthWatch.onAttack = null
         com.rfsentinel.app.usb.DeauthWatch.clear()
         com.rfsentinel.app.usb.KarmaWatch.onAttack = null

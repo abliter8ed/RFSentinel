@@ -29,8 +29,20 @@ class Rtl8822buMonitor {
 
     private val frames = MonitorFrames()
     private val pathSense = PathSense()
-    /** A round of [hops] channels (at least the full cycle), with margin. */
-    private fun freshMs(hops: Int) = maxOf(hopCycle(0).size, hops) * DWELL_MS * 9 / 5
+    /** Settings › USB WiFi bands › Police channels first, read as the session starts. */
+    private val police = UsbWifi.band == com.rfsentinel.app.util.Prefs.WifiBand.POLICE
+    /** Hop cycle [k]: the police-first plan ([HopPlan]) or the even one ([hopCycle]). */
+    private fun cycleFor(k: Int): IntArray =
+        if (police) HopPlan.police(k, ALL_CHANNELS, HOP_DFS, HopPlan.hotChannels()) else hopCycle(k)
+
+    /**
+     * How long a device stays "live" unheard, by its channel: 1.8 times the longest gap between visits to that
+     * channel in the plan (2.5 - 20 s), so one on a channel visited less often doesn't drop out between visits.
+     */
+    private fun freshTable(): Map<Int, Long> {
+        val cycles = (0 until 80).map { cycleFor(it) } // 80: every rotation (2.4 GHz extras, UNII-1 pairs, radar) comes round
+        return HopPlan.longestGapMs(cycles, DWELL_MS + 6, BAND_CHANGE_MS).mapValues { (_, gap) -> (gap * 9 / 5).coerceIn(2_500L, 20_000L) }
+    }
 
     fun abort() { stop = true }
 
@@ -57,12 +69,13 @@ class Rtl8822buMonitor {
             }
             val rx = epIn ?: throw IOException("no bulk-IN endpoint")
             val tx = epOut ?: throw IOException("no bulk-OUT endpoint")
-            UsbWifi.log("=== $label bring-up (88x2bu) === RX EP 0x%02x, firmware EP 0x%02x".format(rx.address, tx.address))
+            UsbWifi.log("=== $label bring-up (88x2bu, lock-on build: ${DWELL_MS} ms dwell, ${if (police) "police-first hops" else "even hops"}, " +
+                "gain per band, ${EMIT_MS / 1000.0} s reports, lock-on ${if (LockOn.enabled) "on" else "off"}) === RX EP 0x%02x, firmware EP 0x%02x".format(rx.address, tx.address))
 
             val tables = Rtl8822bTables.load(ctx)
             val c = Chip(conn, tx, tables, onStatus, label)
             chip = c
-            c.bringUp(hopCycle(0)[0])
+            c.bringUp(HOP_24[0]) // ch 1, as always: the first hop goes to the plan's first channel
             // A stalled bulk-IN endpoint never delivers frames (CLEAR_FEATURE ENDPOINT_HALT).
             conn.controlTransfer(0x02, 0x01, 0, rx.address, null, 0, 500)
             onStatus("$label · live · 2.4 + 5 GHz monitor")
@@ -77,9 +90,20 @@ class Rtl8822buMonitor {
         }
     }
 
-    private class RxState(val label: String) {
+    private class RxState(val label: String, var plan: IntArray) {
         var total = 0L; var bufs = 0L; var lastLog = 0L; var hopAt = 0L; var lastEmit = 0L; var digAt = 0L
-        var cycle = 0; var hopIdx = 0; var plan = UsbWifi.hops(hopCycle(0))
+        var cycle = 0; var hopIdx = 0
+        /** The channel the chip is on now (0 before the first tune). */
+        var tuned = 0
+        /** Lock-on: the channel held ([LockOn]), 0 when hopping; [look]: look-round dwells left; [holdUntil]: next look round. */
+        var lockCh = 0; var look = 0; var holdUntil = 0L
+        /** How long a device stays live unheard, by channel ([freshTable]). */
+        var freshBase: Map<Int, Long> = emptyMap()
+        /** While locked on, other channels come round about six times less often: their devices stay live longer. */
+        val fresh: (Int) -> Long = { ch ->
+            val base = freshBase[ch] ?: 3_000L
+            if (lockCh != 0 && ch != lockCh) (base * LOCK_STRETCH).coerceAtMost(60_000L) else base
+        }
         /** Register accesses that failed in a row; the adapter is gone or wedged past a limit. */
         var ioFailures = 0
         /** A channel held by a debug command instead of hopping (0 = hopping). */
@@ -87,7 +111,7 @@ class Rtl8822buMonitor {
         /** [parked] was set by the antenna check (released when the check ends). */
         var checkParked = false
         var dig = true
-        val channel get() = if (parked > 0) parked else plan[hopIdx]
+        val channel get() = if (parked > 0) parked else if (tuned > 0) tuned else plan[hopIdx]
         fun start() { val t = System.currentTimeMillis(); lastLog = t; hopAt = t; lastEmit = t; digAt = t }
     }
 
@@ -99,11 +123,12 @@ class Rtl8822buMonitor {
         }
         if (now - st.lastLog > 3000) {
             if (st.parked > 0) frames.window().forEach { UsbWifi.log("${st.label}:   $it") }
-            val (aps, clients) = frames.live(now, freshMs(st.plan.size))
+            val (aps, clients) = frames.live(now, st.fresh)
             UsbWifi.log("${st.label}: RX ${st.bufs} bufs / ${st.total} B ch ${st.channel} IGI 0x%02x FA ${chip.lastFa} | ${aps + clients} live ($aps AP · $clients client, ${frames.tracked} tracked)".format(chip.igi))
             st.lastLog = now
         }
-        if (now - st.lastEmit > 2000) { frames.emit(freshMs(st.plan.size), onFrame); st.lastEmit = now }
+        LockOn.logLine(now)?.let { UsbWifi.log("${st.label}: #${LockOn.mac?.let { m -> frames.idOf(m) } ?: 0} $it") }
+        if (now - st.lastEmit > EMIT_MS) { frames.emit(st.fresh, onFrame); st.lastEmit = now }
         if (!pathSense.decided && chip.rf2t2r) pathSense.verdict()?.let { path ->
             pathSense.decided = true
             val name = if (path == 1) "B" else "A"
@@ -113,37 +138,79 @@ class Rtl8822buMonitor {
         }
         if (st.dig && now - st.digAt > DIG_MS) {
             // A failed read under RX load skips one gain step; the next one re-reads everything.
-            chipIo(st) { chip.digStep() }
+            chipIo(st) { chip.digStep(igiCap(st.channel)) }
             st.digAt = now
         }
         // Antenna check: hold the reference's channel, then go back to hopping.
-        val lock = AntennaCheck.lockChannel.takeIf { it in HOP_24 || it in HOP_5 || it in HOP_DFS }
-        if (lock != null && lock != st.parked) {
-            st.parked = lock; st.checkParked = true
-            chipIo(st) { chip.tune(lock) }
-            val (aps, clients) = frames.live(now, freshMs(st.plan.size))
-            onStatus("${st.label} · live · $aps access points · $clients devices · ch $lock (${if (lock > 14) "5 GHz" else "2.4 GHz"})")
-        } else if (lock == null && st.checkParked) {
+        val check = AntennaCheck.lockChannel.takeIf { it in HOP_24 || it in HOP_5 || it in HOP_DFS }
+        if (check != null && check != st.parked) {
+            st.parked = check; st.checkParked = true
+            retune(chip, st, check)
+            val (aps, clients) = frames.live(now, st.fresh)
+            onStatus("${st.label} · live · $aps access points · $clients devices · ch $check (${if (check > 14) "5 GHz" else "2.4 GHz"})")
+        } else if (check == null && st.checkParked) {
             st.parked = 0; st.checkParked = false; st.hopAt = 0L
         }
-        if (lock != null && st.parked == lock) AntennaCheck.holding = lock
-        if (st.parked == 0 && now - st.hopAt > DWELL_MS) {
-            st.hopIdx++
-            if (st.hopIdx >= st.plan.size) { st.cycle++; st.plan = UsbWifi.hops(hopCycle(st.cycle)); st.hopIdx = 0 }
-            chipIo(st) { chip.tune(st.channel) }
-            val (aps, clients) = frames.live(now, freshMs(st.plan.size))
+        if (check != null && st.parked == check) AntennaCheck.holding = check
+        if (st.parked != 0) return
+        // Lock-on: hold the police hit's channel, with a look round [LockOn.LOOK_SLOTS] other channels every [LockOn.HOLD_MS].
+        val lock = LockOn.heldChannel(now).takeIf { it in HOP_24 || it in HOP_5 || it in HOP_DFS } ?: 0
+        if (lock != st.lockCh) {
+            st.lockCh = lock; st.look = 0
+            if (lock != 0) {
+                retune(chip, st, lock)
+                st.holdUntil = System.currentTimeMillis() + LockOn.HOLD_MS
+                val (aps, clients) = frames.live(now, st.fresh)
+                onStatus("${st.label} · live · $aps access points · $clients devices · locked on ch $lock")
+                return
+            }
+            st.hopAt = 0L // back to hopping at once
+        }
+        if (st.lockCh != 0) {
+            if (st.look == 0) {
+                if (now < st.holdUntil) return
+                st.look = LockOn.LOOK_SLOTS
+                nextHop(chip, st)
+            } else if (now - st.hopAt > DWELL_MS) {
+                if (--st.look == 0) { retune(chip, st, st.lockCh); st.holdUntil = System.currentTimeMillis() + LockOn.HOLD_MS }
+                else nextHop(chip, st)
+            }
+            return
+        }
+        if (now - st.hopAt > DWELL_MS) {
+            nextHop(chip, st)
+            val (aps, clients) = frames.live(now, st.fresh)
             val band = if (st.channel > 14) "5 GHz" else "2.4 GHz"
             onStatus("${st.label} · live · $aps access points · $clients devices · ch ${st.channel} ($band)")
-            st.hopAt = System.currentTimeMillis() // the dwell starts once the retune is done
         }
     }
+
+    /** The plan's next channel (a new cycle when this one is done), skipping the locked-on channel while looking round. */
+    private fun nextHop(chip: Chip, st: RxState) {
+        var guard = 0
+        do {
+            st.hopIdx++
+            if (st.hopIdx >= st.plan.size) { st.cycle++; st.plan = UsbWifi.hops(cycleFor(st.cycle)); st.hopIdx = 0 }
+        } while (st.lockCh != 0 && st.plan[st.hopIdx] == st.lockCh && ++guard < 64)
+        retune(chip, st, st.plan[st.hopIdx])
+    }
+
+    /** Tunes [ch]; the dwell starts once the retune is done. */
+    private fun retune(chip: Chip, st: RxState, ch: Int) {
+        chipIo(st) { chip.tune(ch) }
+        st.tuned = ch
+        st.hopAt = System.currentTimeMillis()
+    }
+
+    /** Police-first: UNII-3's gain never backs off more than a few steps, whatever the false alarms. */
+    private fun igiCap(ch: Int) = if (police && ch >= 149) IGI_CAP_U3 else IGI_MAX
 
     private fun command(chip: Chip, st: RxState, line: String) {
         val a = line.trim().split(Regex("\\s+"))
         fun h(i: Int) = java.lang.Long.decode(if (a[i].startsWith("0x")) a[i] else "0x" + a[i]).toInt()
         val l = st.label
         when (a[0]) {
-            "park" -> { st.parked = a[1].toInt(); st.checkParked = false; chip.tune(st.parked); frames.window(); UsbWifi.log("$l: parked on ch ${st.parked}") }
+            "park" -> { st.parked = a[1].toInt(); st.checkParked = false; chip.tune(st.parked); st.tuned = st.parked; frames.window(); UsbWifi.log("$l: parked on ch ${st.parked}") }
             "hop" -> { st.parked = 0; UsbWifi.log("$l: hopping") }
             "igi" -> { st.dig = false; chip.setIgi(h(1)); UsbWifi.log("$l: IGI fixed 0x%02x".format(h(1))) }
             "dig" -> { st.dig = true; UsbWifi.log("$l: DIG on") }
@@ -168,12 +235,16 @@ class Rtl8822buMonitor {
     private fun rxLoop(conn: UsbDeviceConnection, epRx: UsbEndpoint, chip: Chip, label: String,
                        onFrame: (List<MonitorSighting>) -> Unit, onStatus: (String) -> Unit) {
         // Keep aggregation inside one 16 KB transfer for Android USB hosts.
-        val st = RxState(label).apply { start() }
+        val st = RxState(label, UsbWifi.hops(cycleFor(0))).apply { start() }
+        st.freshBase = freshTable()
+        if (police) UsbWifi.log("$label: hop plan police channels first - a cycle: ${st.plan.joinToString(" ")} (~${
+            (st.plan.size * (DWELL_MS + 6) + 2 * BAND_CHANGE_MS) / 100 / 10.0} s); 149 every ~${(st.freshBase[149] ?: 0) * 5 / 9 / 100 / 10.0} s at most")
         BulkRx.run(label, conn, epRx, 16, 16384, { stop }, { b, n ->
             st.total += n; st.bufs++
             parseRxBuf(b, n, st.channel, chip.rf2t2r, frames, pathSense)
         }, syncTimeoutMs = 100) { now -> rxTick(chip, now, st, onFrame, onStatus) }
-        frames.emit(freshMs(st.plan.size), onFrame)
+        frames.emit(st.fresh, onFrame)
+        LockOn.release("adapter stopped")
         UsbWifi.log("$label: RX loop stopped (${st.total} B)")
     }
 
@@ -770,6 +841,31 @@ class Rtl8822buMonitor {
                 setChannel(ch)
                 switchAntenna(ch > 14)
             } else fastRetune(ch)
+            enterGroup(ch)
+        }
+
+        /** Gain kept per group (2.4 GHz, UNII-1/2, UNII-2e, UNII-3: [agcBucket]); 0 until the group's first gain step. */
+        private val groupIgi = IntArray(4)
+        private var group = -1
+
+        /**
+         * Tuned to [ch]: on a change of group the false-alarm counters start over, so 2.4 GHz's crowded-band false
+         * alarms never raise 5 GHz's gain floor, and the group gets back the gain it had (the range patch's "gain
+         * reset per band", kept per group instead of reset).
+         */
+        private fun enterGroup(ch: Int) {
+            val g = agcBucket(ch).coerceIn(0, 3)
+            if (g == group) return
+            if (group >= 0) groupIgi[group] = igi
+            group = g
+            resetFa()
+            val v = groupIgi[g]
+            if (v != 0 && v != igi) setIgi(v)
+        }
+
+        private fun resetFa() {
+            bb(0x09a4, 1 shl 17, 1); bb(0x09a4, 1 shl 17, 0) // OFDM / CCK false-alarm counters
+            bb(0x0a2c, 1 shl 15, 0); bb(0x0a2c, 1 shl 15, 1)
         }
 
         private fun rfeIfem(ch: Int) {
@@ -896,13 +992,13 @@ class Rtl8822buMonitor {
 
         fun setIgi(v: Int) { igi = v and 0x7f; bb(0x0c50, 0x7f, igi); bb(0x0e50, 0x7f, igi) }
 
-        fun digStep() {
+        /** One gain step from the false alarms since the last one (or the last change of group); at most [cap]. */
+        fun digStep(cap: Int = IGI_MAX) {
             val ofdm = r32(0x0f48) and 0xffff
             val cck = r32(0x0a5c) and 0xffff
             val fa = ofdm + cck
             lastFa = fa
-            bb(0x09a4, 1 shl 17, 1); bb(0x09a4, 1 shl 17, 0) // reset the OFDM / CCK counters
-            bb(0x0a2c, 1 shl 15, 0); bb(0x0a2c, 1 shl 15, 1)
+            resetFa()
             val cur = r8(0x0c50) and 0x7f
             val scale = (DIG_MS / 100).toInt()
             var next = when {
@@ -911,9 +1007,10 @@ class Rtl8822buMonitor {
                 fa < 250 * scale -> if (cur >= 2) cur - 2 else cur
                 else -> cur
             }
-            next = next.coerceIn(0x1c, 0x3e)
+            next = next.coerceIn(IGI_MIN, maxOf(IGI_MIN, cap))
             if (next != cur) { bb(0x0c50, 0x7f, next); bb(0x0e50, 0x7f, next) }
             igi = next
+            if (group >= 0) groupIgi[group] = next
         }
     }
 
@@ -986,8 +1083,20 @@ class Rtl8822buMonitor {
             return HOP_24 + HOP_5 + intArrayOf(HOP_DFS[i], HOP_DFS[(i + 1) % n])
         }
 
-        private const val DWELL_MS = 200L
+        /** Each visit: one beacon interval (102.4 ms) and a little, so every visit holds one whole beacon. */
+        private const val DWELL_MS = 110L
         private const val DIG_MS = 200L
+        /** Devices go to the app this often. */
+        private const val EMIT_MS = 500L
+        /** A 2.4 <-> 5 GHz change (a full channel set), roughly, for the plan's timing. */
+        private const val BAND_CHANGE_MS = 40L
+        private const val IGI_MIN = 0x1c
+        private const val IGI_MAX = 0x3e
+        /** Police-first: the most UNII-3's gain floor may rise (each step about 1 dB). */
+        private const val IGI_CAP_U3 = 0x22
+        /** While locked on, how much longer devices on other channels stay live unheard. */
+        private const val LOCK_STRETCH = 6
+        internal val ALL_CHANNELS: Set<Int> = (HOP_24.asList() + HOP_5.asList() + HOP_DFS.asList()).toSet()
 
         /**
          * Debug builds: commands sent with adb (see [UsbWifi]), run on the RX thread -

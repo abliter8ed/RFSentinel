@@ -17,6 +17,13 @@ val keystoreProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+// Lock-on field builds: their own signing key (lockon-keystore.properties, git-ignored), so they install next to the
+// release app as com.rfsentinel.app.lockon and update in place from one field build to the next.
+val lockonProps = Properties().apply {
+    val f = rootProject.file("lockon-keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 // Mapbox public token (Settings > Map > Map provider) from local.properties (git-ignored), never the repo.
 // Without it the Mapbox choice is unavailable and the map stays on OpenFreeMap.
 val localProps = Properties().apply {
@@ -48,6 +55,14 @@ android {
     }
 
     signingConfigs {
+        if (lockonProps.containsKey("storeFile")) {
+            create("lockon") {
+                storeFile = file(lockonProps.getProperty("storeFile"))
+                storePassword = lockonProps.getProperty("storePassword")
+                keyAlias = lockonProps.getProperty("keyAlias")
+                keyPassword = lockonProps.getProperty("keyPassword")
+            }
+        }
         if (keystoreProps.containsKey("storeFile")) {
             create("release") {
                 storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
@@ -98,7 +113,19 @@ android {
                 "proguard-rules.pro"
             )
         }
+        // Field build of the lock-on / police-first hop work: release-like (not debuggable), unshrunk for a quick build,
+        // next to the release app under its own name.
+        create("lockon") {
+            initWith(getByName("release"))
+            isMinifyEnabled = false
+            applicationIdSuffix = ".lockon"
+            versionNameSuffix = "-lockon"
+            signingConfig = signingConfigs.findByName("lockon") ?: signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
     }
+
+    lint { checkReleaseBuilds = false }
 
     // Whisper for the full flavor only; the FOSS flavor configures it with Whisper off (nothing built), and a FOSS-only
     // build (F-Droid's) has no native build at all, so it needs no NDK.

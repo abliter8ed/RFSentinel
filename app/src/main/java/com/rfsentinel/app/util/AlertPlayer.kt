@@ -198,6 +198,25 @@ object AlertPlayer {
     }
 
     /**
+     * Lock-on ([com.rfsentinel.app.usb.LockOn]): the followed police hit's signal turned. [direction] 1 getting closer
+     * (two rising chirps), -1 moving away (one falling sweep), 2 past it (two falling sweeps). Same rules as the alert
+     * beeps; spoken too ("Closer", "Farther", "Passing") when voice alerts are on.
+     */
+    fun lockTrend(context: Context, direction: Int) {
+        val inCar = CarState.connected
+        if (Prefs.alertsSilenced(context) || !Prefs.soundEnabled(context) || !(inCar || ringerAllowsSound(context))) return
+        if (System.currentTimeMillis() < alertSoundUntil) return
+        val tones = when (direction) {
+            1 -> listOf(Beeper.Tone(60, 1_400.0, 2_400.0, 40), Beeper.Tone(60, 1_800.0, 3_000.0))
+            -1 -> listOf(Beeper.Tone(170, 2_400.0, 900.0))
+            2 -> listOf(Beeper.Tone(120, 2_000.0, 1_000.0, 60), Beeper.Tone(170, 1_600.0, 700.0))
+            else -> return
+        }
+        Beeper.playTones(toneAttributes(context, inCar), tones)
+        callout(context, when (direction) { 1 -> "Closer"; -1 -> "Farther"; else -> "Passing" })
+    }
+
+    /**
      * When a scan starts: the optional intro sound, else the radar-detector power-on sweep
      * (in that sound style). Same rules as the alert sound.
      */

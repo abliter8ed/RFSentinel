@@ -29,7 +29,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 object LiveRead {
 
-    enum class Mode(val label: String) { LOCATE("LOCATING"), PINPOINT("PINPOINTING") }
+    enum class Mode(val label: String) { LOCATE("LOCATING"), PINPOINT("PINPOINTING"), LOCKED("LOCKED ON") }
 
     /**
      * [rssi] and [distanceM] are null while it isn't heard; [trend] 1 getting closer, -1 moving away, 0 steady.
@@ -39,10 +39,18 @@ object LiveRead {
         val mode: Mode, val mac: String, val title: String, val tag: String?, val color: Int,
         val rssi: Int?, val distanceM: Double?, val trend: Int, val sweep: String? = null,
         /** Locating on foot: metres back to where it was heard strongest, once you walked past it ([HotCold]). */
-        val passedM: Int? = null
+        val passedM: Int? = null,
+        /** Locked on ([com.rfsentinel.app.usb.LockOn]): channel, readings a second and slope, e.g. "ch 157 · 9/s · +1.8 dB/s". */
+        val lock: String? = null,
+        /** Locked on and the signal peaked well above where it is now: you passed it. */
+        val passed: Boolean = false
     )
 
     private const val TICK_MS = 1_000L
+    /** While locked on: the card follows the fast readings. */
+    private const val LOCK_TICK_MS = 250L
+    /** Lock-on sound cues: no closer than this. */
+    private const val CUE_GAP_MS = 4_000L
     /** Quick enough to catch nearly every packet of a fast-advertising device during a brisk turn. */
     private const val SAMPLE_MS = 50L
     /** Walked this far since the lock: the direction is old, sweep again. */
@@ -270,6 +278,9 @@ object LiveRead {
     /** The card's ✕: ends Locate, or hides the card for the device being pinpointed. Main thread. */
     fun dismiss() {
         if (locating != null) { stopLocate(); return }
+        if (com.rfsentinel.app.usb.LockOn.target != null) {
+            com.rfsentinel.app.usb.LockOn.release("dismissed on the card", com.rfsentinel.app.usb.LockOn.DISMISS_MS)
+        }
         dismissedPin = synchronized(this) { pinMac }
         tick()
     }
@@ -277,9 +288,56 @@ object LiveRead {
     /** What to show now, or null for no card. */
     fun current(now: Long = System.currentTimeMillis()): Read? {
         locating?.let { m -> return read(Mode.LOCATE, m, now).copy(sweep = sweepText(now), passedM = Motion.position?.let { hot.passedM(it.x, it.y) }) }
+        lockRead(now)?.let { return it }
         val p = synchronized(this) { pinMac } ?: return null
         if (now > pinUntil || p == dismissedPin || now - pinSince > PINPOINT_CARD_MS) return null
         return read(Mode.PINPOINT, p, now)
+    }
+
+    /** The lock-on read ([com.rfsentinel.app.usb.LockOn]): its fast readings, not the list's once-a-sweep ones. */
+    private fun lockRead(now: Long): Read? {
+        val l = com.rfsentinel.app.usb.LockOn.read(now) ?: return null
+        val mac = l.mac.uppercase()
+        val base = read(Mode.LOCKED, mac, now)
+        val slope = l.slope?.let { " · %+.1f dB/s".format(it) }.orEmpty()
+        return base.copy(
+            rssi = l.level, trend = l.direction, passed = l.passed,
+            lock = "ch ${l.channel} · ${Math.round(l.perSecond)}/s$slope"
+        )
+    }
+
+    // ---- Lock-on cues (main thread): a sound when the followed hit's signal turns ----
+    private var cueContext: Context? = null
+    private var cueDir = 0
+    private var cueAt = 0L
+    private var steadySince = 0L
+    private val lockWatch = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            val l = com.rfsentinel.app.usb.LockOn.read(now)
+            if (l == null) { cueDir = 0; tick(); return }
+            val dir = if (l.passed) 2 else l.direction
+            if (dir != 0 && dir != cueDir && now - cueAt >= CUE_GAP_MS) {
+                cueAt = now
+                cueContext?.let { AlertPlayer.lockTrend(it, dir) }
+            }
+            // A turn is cued once; steady for a while, the next turn is news again.
+            if (dir != 0) { cueDir = dir; steadySince = 0L }
+            else if (steadySince == 0L) steadySince = now
+            else if (now - steadySince > CUE_GAP_MS + 2_000L) cueDir = 0
+            main.postDelayed(this, 500L)
+        }
+    }
+
+    /** A lock-on started or goes on (any thread): sound cues as its signal turns, and the card follows it. */
+    fun lockOn(context: Context) {
+        val app = context.applicationContext
+        main.post {
+            cueContext = app
+            main.removeCallbacks(lockWatch)
+            main.post(lockWatch)
+            tick()
+        }
     }
 
     private fun read(mode: Mode, mac: String, now: Long): Read {
@@ -346,7 +404,8 @@ object LiveRead {
         if (listeners.isEmpty()) return
         val r = current()
         listeners.forEach { runCatching { it(r) } }
-        if (r != null || locating != null || System.currentTimeMillis() <= pinUntil) main.postDelayed(ticker, TICK_MS)
+        val locked = com.rfsentinel.app.usb.LockOn.target != null
+        if (r != null || locating != null || locked || System.currentTimeMillis() <= pinUntil) main.postDelayed(ticker, if (locked) LOCK_TICK_MS else TICK_MS)
     }
 }
 
@@ -366,7 +425,7 @@ internal class LiveReadCard(private val b: ViewLiveReadBinding) {
     fun show(r: LiveRead.Read?) {
         if (r == null) { b.root.visibility = View.GONE; return }
         val discreet = Prefs.discreetMode(ctx)
-        b.liveContext.text = r.mode.label
+        b.liveContext.text = if (r.lock != null) "${r.mode.label} · ${r.lock}" else r.mode.label
         b.liveTag.text = if (discreet) "" else r.tag.orEmpty()
         b.liveTag.setTextColor(r.color)
         b.liveTitle.text = if (discreet) "Live read" else r.title
@@ -375,13 +434,14 @@ internal class LiveReadCard(private val b: ViewLiveReadBinding) {
             r.distanceM?.let { DeviceIntel.formatDistance(it) + " (rough)" },
             // Walked past it: where it was strongest says more than "farther".
             r.passedM?.let { "▼ strongest ${DeviceIntel.formatDistance(it.toDouble())} back" }
-                ?: when (r.trend) { 1 -> "▲ closer"; -1 -> "▼ farther"; else -> null }
+                ?: (if (r.passed) "▼ past it, moving away" else null)
+                ?: when (r.trend) { 1 -> "▲ closer"; -1 -> "▼ farther"; else -> if (r.lock != null) "● steady" else null }
         ).joinToString(" · ")
         b.liveSweep.text = r.sweep
         b.liveSweep.visibility = if (r.sweep == null) View.GONE else View.VISIBLE
         val level = VisualMode.dbmLevel(r.rssi)
         b.liveBar.set(level, VisualMode.heat(level))
-        b.liveClose.contentDescription = if (r.mode == LiveRead.Mode.LOCATE) "Stop locating" else "Hide the live read"
+        b.liveClose.contentDescription = when (r.mode) { LiveRead.Mode.LOCATE -> "Stop locating"; LiveRead.Mode.LOCKED -> "Stop the lock-on"; else -> "Hide the live read" }
         b.root.visibility = View.VISIBLE
     }
 }

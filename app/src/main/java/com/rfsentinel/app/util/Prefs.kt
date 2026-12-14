@@ -599,9 +599,10 @@ object Prefs {
         if (address == null) remove("ouispy_board") else putString("ouispy_board", address)
     }
     /** The channels USB WiFi adapters hop (Settings › External hardware). The phone's own WiFi always lists every band. */
-    enum class WifiBand { ALL, MOSTLY_LOW, LOW, HIGH }
+    /** USB WiFi bands. POLICE: every channel, but 5 GHz 149-165 (where police vehicle gear sits) about 60 % of the time ([com.rfsentinel.app.usb.HopPlan]). */
+    enum class WifiBand { ALL, MOSTLY_LOW, LOW, HIGH, POLICE }
     fun wifiBand(context: Context): WifiBand =
-        runCatching { WifiBand.valueOf(sp(context).getString("wifi_band", null)!!) }.getOrDefault(WifiBand.ALL)
+        runCatching { WifiBand.valueOf(sp(context).getString("wifi_band", null)!!) }.getOrDefault(WifiBand.POLICE)
     fun setWifiBand(context: Context, band: WifiBand) = sp(context).edit { putString("wifi_band", band.name) }
 
     /** Whether the screen stays on while an RF Sentinel screen is open. */
@@ -694,6 +695,9 @@ object Prefs {
     fun setRadarBeep(context: Context, value: Boolean) = setBool(context, "radar_beep", value)
     /** A device a USB WiFi adapter stops hearing stops alerting and beeping right away, without waiting for a phone scan. */
     fun usbQuickClear(context: Context): Boolean = bool(context, "usb_quick_clear", true)
+    /** USB WiFi: hold a police-type hit's channel and read it about ten times a second (closer / farther). */
+    fun usbLockOn(context: Context): Boolean = bool(context, "usb_lock_on", true)
+    fun setUsbLockOn(context: Context, value: Boolean) = setBool(context, "usb_lock_on", value)
     fun setUsbQuickClear(context: Context, value: Boolean) = setBool(context, "usb_quick_clear", value)
 
     /** Radar-detector sound style: Ka / K / X style tones, startup sweep, "GPS connected", short voice. */
